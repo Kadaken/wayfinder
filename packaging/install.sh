@@ -239,9 +239,7 @@ if [ ! -x "$bin_src/wayfinder-native" ] || [ ! -x "$bin_src/wayfinder-portal" ];
   fi
 fi
 
-# Announced before anything is copied, so nobody finds out weeks later that
-# previews were silently doing nothing (7 Nov 2026, Feedback omitted.
-#).
+# Report missing preview dependencies before installing files.
 wf_dep_report || true
 if [ -n "${WF_DEPS_MISSING:-}" ] && [ "$with_codecs" = 1 ] && [ "$dry" != 1 ] && [ -z "$destdir" ]; then
   wf_dep_advise 1 || say "Could not install everything. Wayfinder is still installed below."
