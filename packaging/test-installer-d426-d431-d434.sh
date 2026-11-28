@@ -268,6 +268,22 @@ run_kde_apps_dangling_link_0940() {
   echo "PASS: 0.9.40 --kde-apps never writes through a dangling link"
 }
 
+run_chooser_line_only_no_saved_choice_d467_0940() {
+  local project="$fake/chooser-project" home="$fake/chooser-home"
+  local conf="$home/config/xdg-desktop-portal/portals.conf"
+  make_project "$project"
+  mkdir -p "$(dirname "$conf")"
+  printf '[preferred]\ndefault=*\norg.freedesktop.impl.portal.FileChooser=wayfinder\n' > "$conf"
+  HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+    PATH="$fake/bin:$PATH" WAYFINDER_INSTALL_NO_RESTART=1 WF_PORTAL_CALLS="$fake/chooser.calls" \
+    bash "$project/packaging/install.sh" --no-build --no-portal > "$fake/chooser.out"
+  [ "$(cat "$conf")" = "$(printf '[preferred]\ndefault=*')" ] \
+    || { echo "FAIL: D-467 0.9.40 the leftover chooser line was not removed: $(cat "$conf")"; return 1; }
+  grep -q 'Wayfinder removed as the file dialog' "$fake/chooser.out" \
+    || { echo "FAIL: D-467 0.9.40 did not say the file dialog line was removed"; return 1; }
+  echo "PASS: D-467 0.9.40 chooser line alone, no saved choice: line removed"
+}
+
 run_missing_gtk_refuses_s7_0940() {
   local project="$fake/gtk-project" home="$fake/gtk-home" lddbin="$fake/gtk-ldd"
   make_project "$project"
@@ -323,4 +339,5 @@ run_no_session_bus_test_s7
 run_kde_apps_keeps_users_file_s14
 run_kde_apps_dangling_link_0940
 run_missing_gtk_refuses_s7_0940
-echo "ALL PASS (11 tests)"
+run_chooser_line_only_no_saved_choice_d467_0940
+echo "ALL PASS (12 tests)"

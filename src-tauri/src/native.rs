@@ -29817,6 +29817,40 @@ Broken: Either state is wrong.\n";
         });
     }
 
+    // 0.9.40 audit (D-461): a finished copy that cannot be fingerprinted
+    // refreshes the window, and the status still says why Undo is missing
+    // once the refresh has finished; nothing lands on the Undo list.
+    #[test]
+    fn audit_0940_d461_refresh_keeps_missing_undo_reason() {
+        if std::env::var_os("WAYFINDER_HEADLESS_GTK_TEST").is_none() {
+            return;
+        }
+        gtk_thread::run(|| {
+            private_session_guard_d232();
+            gtk::init().expect("GTK on the private display");
+            let d = d362_open("d461", |dir| fs::write(dir.join("kept"), b"x").unwrap(), 1);
+            let cwd = d.state.borrow().cwd.clone();
+            let dir = cwd.real_path().expect("a real folder").to_path_buf();
+            let gone = native_core::TransferResult {
+                items: vec![native_core::ResolvedItem {
+                    from: "/s/b".into(),
+                    to: dir.join("gone").to_string_lossy().into_owned(),
+                }],
+                warnings: Vec::new(),
+                report: Vec::new(),
+            };
+            let outcome = transfer_outcome("Pasted", true, Ok(gone)).expect("a committed transfer completes");
+            let undo_before = d.state.borrow().undo_stack.len();
+            fs::write(dir.join("arrived"), b"y").unwrap();
+            complete_job(&d.state, &d.ui, outcome, &cwd, &|_, _, _| {});
+            d362_wait("the refreshed list and the missing-Undo reason", 10, || {
+                d.state.borrow().entries.iter().any(|e| e.name == "arrived")
+                    && d.ui.status.label().starts_with("Pasted 1 item (Undo not available: ")
+            });
+            assert_eq!(d.state.borrow().undo_stack.len(), undo_before);
+        });
+    }
+
     // D-411: GTK retains state after close, including callbacks already queued
     // by the watcher. Closing must detach the monitor and invalidate those jobs.
     #[test]
@@ -51561,6 +51595,10 @@ Broken: Either state is wrong.\n";
         assert!(md.contains("the source is gone"));
         assert!(transfer_report_markdown(true, &rows).contains("is unchanged"));
         // S19 0.9.39: a huge transfer gives a bounded report that says what it left out.
+        // 0.9.40 audit (D-469): the two caps are pinned by value, each on its
+        // own, so raising either one fails here and not only in review.
+        assert_eq!(REPORT_MAX_ROWS, 5_000);
+        assert_eq!(REPORT_MAX_FOLDERS, 500);
         let many: Vec<_> = (0..REPORT_MAX_ROWS + 7)
             .map(|i| native_core::ReportRow {
                 from: format!("/s/d{i}"),

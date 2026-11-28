@@ -1107,7 +1107,7 @@ impl CardUi {
             self.say(&format!("Screenshot failed: {e}"));
             return;
         }
-        let out = dir.join(format!("step{}-{}.png", n_str(&st.n), st.shots.borrow().len() + 1));
+        let out = dir.join(shot_file_name(&st.n, st.shots.borrow().len() + 1));
         let cmd = env_or("CHECKRUN_SHOT_CMD", "spectacle -r -b -n -o {out}").replace("{out}", &out.to_string_lossy());
         self.window.set_visible(false);
         let (tx, rx) = std::sync::mpsc::channel::<bool>();
@@ -2899,9 +2899,15 @@ mod protocol_tests {
     }
 }
 
+/// The screenshot's file name inside the shots folder. One plain name, never
+/// a path, whatever the session file put in the step number.
+fn shot_file_name(n: &Value, count: usize) -> String {
+    format!("step{}-{count}.png", n_str(n))
+}
+
 #[cfg(test)]
 mod step_number_tests_k5_0939 {
-    use super::n_str;
+    use super::{n_str, shot_file_name};
     use serde_json::Value;
 
     /// K5 0.9.39: a hostile session `n` can neither carry Pango markup into
@@ -2914,5 +2920,19 @@ mod step_number_tests_k5_0939 {
         let hostile = n_str(&Value::from("<span size='99999'>x</span>/../../etc"));
         assert!(!hostile.contains(['<', '>', '\'', '/', '&']), "{hostile}");
         assert!(hostile.len() <= 16, "{hostile}");
+    }
+
+    /// 0.9.40 audit (D-464): the screenshot always lands directly in the
+    /// shots folder, whatever path the session file put in the step number.
+    #[test]
+    fn screenshot_name_stays_in_the_shots_folder_d464_0940() {
+        let dir = std::path::Path::new("/shots");
+        for n in ["../../etc/passwd", "/etc/passwd", "a/b", "..", "x\\y", "\u{202e}gnp.exe"] {
+            let name = shot_file_name(&Value::from(n), 1);
+            let out = dir.join(&name);
+            assert_eq!(out.parent(), Some(dir), "{n:?} gave {name:?}");
+            assert!(name.starts_with("step") && name.ends_with("-1.png"), "{name}");
+            assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')), "{name}");
+        }
     }
 }
