@@ -486,10 +486,14 @@ if [ "$with_portal" = 1 ]; then
 # S13 0.9.39: a chooser line still naming Wayfinder counts as an earlier
 # install even when every portal file is already gone; left alone it sends
 # every program's file dialog to a backend that no longer exists.
+# 0.9.40 audit (D-473): so does the Qt setting --kde-apps wrote; left alone,
+# KDE apps keep the portal theme after the dialog is gone.
 elif [ -e "$d$portal_bin" ] || [ -L "$d$portal_bin" ] \
      || [ -e "$portal_service" ] || [ -L "$portal_service" ] \
      || { [ -z "$destdir" ] && [ -f "$portals_conf" ] \
-          && grep -q '^org\.freedesktop\.impl\.portal\.FileChooser[[:space:]]*=[[:space:]]*wayfinder[[:space:]]*$' "$portals_conf"; }; then
+          && grep -q '^org\.freedesktop\.impl\.portal\.FileChooser[[:space:]]*=[[:space:]]*wayfinder[[:space:]]*$' "$portals_conf"; } \
+     || { [ -z "$destdir" ] && [ -f "$qt_env_conf" ] && [ ! -L "$qt_env_conf" ] \
+          && head -n1 "$qt_env_conf" 2>/dev/null | grep -qF -- "$qt_env_marker"; }; then
   remove_portal
   if [ "$dry" = 1 ]; then
     say "  Would remove the earlier Wayfinder file dialog."
