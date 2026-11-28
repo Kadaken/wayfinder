@@ -3832,21 +3832,62 @@ fn resolve_trash_entry(trash: &Path, selector: &str) -> Result<TrashEntry, Strin
     let Some((original, _)) = parse_trashinfo(&content) else {
         return Err(format!("malformed trash metadata: {}", info.display()));
     };
-    if !original.starts_with('/') {
-        return Err(format!(
-            "malformed trash metadata (Path is not absolute): {}",
-            info.display()
-        ));
-    }
+    // S4 0.9.40: a drive's own Trash (`.Trash-<uid>` or `.Trash/<uid>` at the
+    // drive's top folder) may store Path relative to that top folder, as the
+    // freedesktop Trash spec allows and GIO writes. Only plain names are
+    // accepted, so a relative Path can never climb out of the drive.
+    let destination = if original.starts_with('/') {
+        PathBuf::from(&original)
+    } else {
+        let relative = Path::new(&original);
+        let plain = relative.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        match trash_top_dir(trash) {
+            Some(top) if plain && !original.is_empty() => top.join(relative),
+            _ => {
+                return Err(format!(
+                    "malformed trash metadata (Path is not absolute): {}",
+                    info.display()
+                ))
+            }
+        }
+    };
     let payload = files_dir.join(&stem);
     if fs::symlink_metadata(&payload).is_err() {
         return Err(format!("trash payload missing: {}", payload.display()));
     }
-    Ok(TrashEntry {
-        info,
-        payload,
-        destination: PathBuf::from(original),
-    })
+    Ok(TrashEntry { info, payload, destination })
+}
+
+/// The drive top folder a per-drive Trash belongs to: the parent of
+/// `.Trash-<uid>`, or the grandparent of `.Trash/<uid>`. The home Trash and
+/// anything else gives None.
+fn trash_top_dir(trash: &Path) -> Option<PathBuf> {
+    let name = trash.file_name()?.to_str()?;
+    if name.strip_prefix(".Trash-").is_some_and(|uid| !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit())) {
+        return trash.parent().map(Path::to_path_buf);
+    }
+    let shared = trash.parent()?;
+    if name.bytes().all(|b| b.is_ascii_digit()) && !name.is_empty() && shared.file_name()? == ".Trash" {
+        return shared.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
+/// S4 0.9.40: Restore for one item shown inside a Trash's `files` folder,
+/// the home Trash or a drive's own Trash. Restore used to read only the home
+/// Trash, so the menu could not offer it on a drive.
+pub fn restore_trash_item(item: &str) -> Result<(), String> {
+    let path = Path::new(item);
+    let trash = path
+        .parent()
+        .filter(|files| files.file_name().is_some_and(|n| n == "files"))
+        .and_then(Path::parent)
+        .ok_or_else(|| format!("not an item in a Trash: {item}"))?;
+    let home_trash = trash_dir()?;
+    if trash == home_trash || !in_trash_files(path) {
+        return restore_from_trash_in(&home_trash, item);
+    }
+    restore_from_trash_in(trash, item)
 }
 
 /// Moves `from` to `to` without ever replacing an existing file, directory or
@@ -5288,11 +5329,61 @@ pub fn empty_trash() -> Result<(), String> {
     }
 
     // GIO can move items into the local Trash even without a trash:// backend.
-    // Empty that home Trash directly when the backend is unavailable.
-    let trash = glib::user_data_dir().join("Trash");
+    // S4 0.9.40: empty every Trash Delete treats as a Trash, not only GLib's
+    // user-data one: the home Trash the app itself uses, and this user's own
+    // Trash at the top of each local drive. Network and helper-program mounts
+    // are left out, so a drive that stopped answering cannot hang the job.
+    let home = std::env::var("HOME").unwrap_or_default();
+    let home_trash = trash_dir()?;
+    let data_trash = glib::user_data_dir().join("Trash");
+    let mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    let home_mount = mount_root_of(Path::new(&home));
+    // SAFETY: getuid has no arguments or memory requirements.
+    let uid = unsafe { libc::getuid() };
+    for trash in empty_trash_roots(&mounts, &home_trash, &data_trash, home_mount.as_deref(), uid) {
+        empty_one_trash(&trash)?;
+    }
+    Ok(())
+}
+
+/// Every Trash the Empty Trash fallback empties, home first, no repeats.
+/// Drive Trash folders are listed only when they exist.
+fn empty_trash_roots(
+    mounts: &str,
+    home_trash: &Path,
+    data_trash: &Path,
+    home_mount: Option<&Path>,
+    uid: u32,
+) -> Vec<PathBuf> {
+    let mut out = vec![home_trash.to_path_buf()];
+    if data_trash != home_trash {
+        out.push(data_trash.to_path_buf());
+    }
+    for line in mounts.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 3 || is_unsearchable_fstype(fields[2]) {
+            continue;
+        }
+        let mount = PathBuf::from(decode_mount_field(fields[1]));
+        if !mount.is_absolute() || home_mount == Some(mount.as_path()) {
+            continue;
+        }
+        for trash in [mount.join(format!(".Trash-{uid}")), mount.join(".Trash").join(uid.to_string())] {
+            let is_dir = fs::symlink_metadata(&trash).is_ok_and(|meta| meta.is_dir());
+            if is_dir && !out.contains(&trash) {
+                out.push(trash);
+            }
+        }
+    }
+    out
+}
+
+/// Deletes everything in one Trash's `files` and `info` folders. A Trash
+/// folder that is a link or a file is refused, never followed.
+fn empty_one_trash(trash: &Path) -> Result<(), String> {
     let files = trash.join("files");
     let info = trash.join("info");
-    for dir in [&trash, &files, &info] {
+    for dir in [trash, files.as_path(), info.as_path()] {
         match fs::symlink_metadata(dir) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => return Err(format!("{} is not a Trash directory", dir.display())),
@@ -14831,5 +14922,95 @@ mod sms_backup_tests {
         assert!(text.contains("older not shown"), "{text}");
         assert!(parse_sms_backup(b"not json").is_err());
         assert!(parse_sms_backup(b"{}").is_err());
+    }
+
+    /// S4 0.9.40 (R4): a drive's own Trash may store Path relative to the
+    /// drive's top folder. Restore puts the item back under that folder, and a
+    /// relative Path that climbs out with `..` is refused.
+    #[test]
+    fn drive_trash_relative_path_restores_under_drive_top_s4_0940() {
+        let root = std::env::temp_dir().join(format!("wf-drive-trash-relative-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let drive = root.join("drive");
+        let trash = drive.join(".Trash-1000");
+        fs::create_dir_all(trash.join("files")).unwrap();
+        fs::create_dir_all(trash.join("info")).unwrap();
+        fs::write(trash.join("files/a.txt"), b"a").unwrap();
+        fs::write(
+            trash.join("info/a.txt.trashinfo"),
+            "[Trash Info]\nPath=sub/a.txt\nDeletionDate=2026-11-01T00:00:00\n",
+        )
+        .unwrap();
+        let selector = trash.join("files/a.txt");
+        restore_from_trash_in(&trash, selector.to_str().unwrap()).unwrap();
+        assert_eq!(fs::read(drive.join("sub/a.txt")).unwrap(), b"a");
+
+        fs::write(trash.join("files/b.txt"), b"b").unwrap();
+        fs::write(
+            trash.join("info/b.txt.trashinfo"),
+            "[Trash Info]\nPath=../escape.txt\nDeletionDate=2026-11-01T00:00:00\n",
+        )
+        .unwrap();
+        let selector = trash.join("files/b.txt");
+        let err = restore_from_trash_in(&trash, selector.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("not absolute"), "{err}");
+        assert!(!root.join("escape.txt").exists());
+        assert!(trash.join("files/b.txt").exists());
+
+        assert_eq!(trash_top_dir(&trash), Some(drive.clone()));
+        assert_eq!(trash_top_dir(&drive.join(".Trash").join("1000")), Some(drive.clone()));
+        assert_eq!(trash_top_dir(&root.join("Trash")), None);
+        assert_eq!(trash_top_dir(&drive.join(".Trash-abc")), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// S4 0.9.40 (R5): the Empty Trash fallback lists the home Trash, GLib's
+    /// Trash when it differs, and this user's Trash on each local drive, but
+    /// not a network mount, not the home drive's top, and nothing missing.
+    #[test]
+    fn empty_trash_fallback_covers_drive_trash_s4_0940() {
+        let root = std::env::temp_dir().join(format!("wf-empty-trash-roots-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let home_trash = root.join("home/.local/share/Trash");
+        let data_trash = root.join("xdg/Trash");
+        let local = root.join("local");
+        let shared = root.join("shared");
+        let network = root.join("network");
+        let empty_drive = root.join("empty");
+        fs::create_dir_all(local.join(".Trash-1000/files")).unwrap();
+        fs::create_dir_all(shared.join(".Trash/1000/files")).unwrap();
+        fs::create_dir_all(network.join(".Trash-1000/files")).unwrap();
+        fs::create_dir_all(&empty_drive).unwrap();
+        let mounts = format!(
+            "/dev/sda1 {} ext4 rw 0 0\n/dev/sdb1 {} fuseblk rw 0 0\nhost:/x {} nfs4 rw 0 0\n/dev/sdc1 {} ext4 rw 0 0\nproc /proc proc rw 0 0\n",
+            local.display(),
+            shared.display(),
+            network.display(),
+            empty_drive.display()
+        );
+        let roots = empty_trash_roots(&mounts, &home_trash, &data_trash, None, 1000);
+        assert_eq!(
+            roots,
+            vec![
+                home_trash.clone(),
+                data_trash.clone(),
+                local.join(".Trash-1000"),
+                shared.join(".Trash/1000"),
+            ]
+        );
+        let roots = empty_trash_roots(&mounts, &home_trash, &home_trash, Some(&local), 1000);
+        assert_eq!(roots, vec![home_trash.clone(), shared.join(".Trash/1000")]);
+
+        let drive_trash = local.join(".Trash-1000");
+        fs::create_dir_all(drive_trash.join("info")).unwrap();
+        fs::create_dir_all(drive_trash.join("files/folder/sub")).unwrap();
+        fs::write(drive_trash.join("files/folder/sub/x"), b"x").unwrap();
+        fs::write(drive_trash.join("info/folder.trashinfo"), b"i").unwrap();
+        empty_one_trash(&drive_trash).unwrap();
+        assert_eq!(fs::read_dir(drive_trash.join("files")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(drive_trash.join("info")).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&root);
     }
 }

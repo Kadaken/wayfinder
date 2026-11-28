@@ -250,6 +250,24 @@ run_kde_apps_keeps_users_file_s14() {
   echo "PASS: S14 --kde-apps never overwrites the user's own file"
 }
 
+run_kde_apps_dangling_link_0940() {
+  local project="$fake/link-project" home="$fake/link-home"
+  local qt="$home/config/environment.d/95-wayfinder-qt.conf"
+  make_project "$project"
+  mkdir -p "$(dirname "$qt")"
+  ln -s "$home/elsewhere/target.conf" "$qt"
+  HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+    PATH="$fake/bin:$PATH" WAYFINDER_INSTALL_NO_RESTART=1 WF_PORTAL_CALLS="$fake/link.calls" \
+    bash "$project/packaging/install.sh" --no-build --kde-apps > "$fake/link.out" || true
+  [ ! -e "$home/elsewhere/target.conf" ] \
+    || { echo "FAIL: 0.9.40 --kde-apps wrote through a dangling link"; return 1; }
+  [ -L "$qt" ] \
+    || { echo "FAIL: 0.9.40 --kde-apps replaced the user's link"; return 1; }
+  grep -q "leaving $qt alone" "$fake/link.out" \
+    || { echo "FAIL: 0.9.40 --kde-apps did not say it left the link alone"; return 1; }
+  echo "PASS: 0.9.40 --kde-apps never writes through a dangling link"
+}
+
 run_no_session_bus_test_s7() {
   local project="$fake/nobus-project" home="$fake/nobus-home" bin="$fake/nobus-bin"
   make_project "$project"
@@ -278,4 +296,5 @@ run_uninstall_summary_test_d449
 run_dry_run_folder_test_d452
 run_no_session_bus_test_s7
 run_kde_apps_keeps_users_file_s14
-echo "ALL PASS (9 tests)"
+run_kde_apps_dangling_link_0940
+echo "ALL PASS (10 tests)"

@@ -13338,12 +13338,15 @@ struct InlineHost {
 fn finish_inline_rename(state: &Rc<RefCell<AppState>>, ui: &Ui, path: &str, to: String, old_name: &str, typed: &str) {
     let path = path.to_string();
     state.borrow_mut().inline_rename = None;
-    match native_core::fingerprint(&to) {
-        Ok(fp) => push_undo(state, UndoAction::Renamed { from: path.clone(), to: to.clone(), fp }),
-        Err(err) => ui.status.set_label(&format!(
-            "Renamed, but could not record Undo (no fingerprint: {err})"
-        )),
-    }
+    // S4 0.9.40: the reason Undo is missing stays in the final message; it
+    // used to be shown here and then overwritten by "Renamed X to Y" below.
+    let no_undo = match native_core::fingerprint(&to) {
+        Ok(fp) => {
+            push_undo(state, UndoAction::Renamed { from: path.clone(), to: to.clone(), fp });
+            None
+        }
+        Err(err) => Some(err),
+    };
     // D-91 follow-up: arm the one-shot reveal so the reload below reselects
     // and scrolls to the renamed row, at its natural sorted position
     // (never pinned_top, which would jump it out of sort order).
@@ -13368,7 +13371,16 @@ fn finish_inline_rename(state: &Rc<RefCell<AppState>>, ui: &Ui, path: &str, to: 
     state.borrow_mut().reveal_path = Some(native_core::EntrySource::real(to));
     let cwd = state.borrow().cwd.clone();
     navigate(state, cwd);
-    ui.status.set_label(&format!("Renamed {old_name} to {typed}"));
+    ui.status.set_label(&inline_renamed_message(old_name, typed, no_undo.as_deref()));
+}
+
+/// The status line after an inline rename. A rename whose result could not be
+/// fingerprinted is still done; the message says so and why Undo is missing.
+fn inline_renamed_message(old_name: &str, typed: &str, no_undo: Option<&str>) -> String {
+    match no_undo {
+        None => format!("Renamed {old_name} to {typed}"),
+        Some(err) => format!("Renamed {old_name} to {typed} (Undo not available: {err})"),
+    }
 }
 
 /// D-340: Windows Explorer's "There is already a file with the same name in
@@ -17150,6 +17162,14 @@ fn conflict_dialog_text(conflicts: &[String], folders: usize) -> (String, Option
     )
 }
 
+/// How many clashes lose a FOLDER to Overwrite. S4 0.9.40: what Overwrite
+/// destroys is the item already here, so that side decides the wording. A
+/// folder coming in over a file used to get the folder wording, which never
+/// said the file already here is permanently deleted.
+fn folder_clashes(pairs: &[(PathBuf, PathBuf)]) -> usize {
+    pairs.iter().filter(|(_, existing)| existing.is_dir()).count()
+}
+
 /// D-351: each clashing item as (the one coming in, the one already here).
 fn clash_pairs(transfer: &Transfer, conflicts: &[String]) -> Vec<(PathBuf, PathBuf)> {
     conflicts
@@ -17170,8 +17190,7 @@ fn show_conflict_dialog<F>(
 ) where
     F: Fn(native_core::PasteConflict) + 'static,
 {
-    let folders = pairs.iter().filter(|(incoming, existing)| incoming.is_dir() || existing.is_dir()).count();
-    let (heading, detail) = conflict_dialog_text(conflicts, folders);
+    let (heading, detail) = conflict_dialog_text(conflicts, folder_clashes(&pairs));
 
     let dialog = adw::AlertDialog::new(Some(&heading), detail.as_deref());
     // D-351: a button inside the dialog, not a response, so comparing leaves
@@ -17275,8 +17294,12 @@ fn show_compare_window(parent: &gtk::Window, pairs: Vec<(PathBuf, PathBuf)>) -> 
             next.set_sensitive(i + 1 < pairs.len());
             let ticket = shown.get() + 1;
             shown.set(ticket);
-            if incoming.is_dir() || existing.is_dir() {
+            if existing.is_dir() {
                 verdict.set_label(FOLDER_OVERWRITE_WARNING);
+                return;
+            }
+            if incoming.is_dir() {
+                verdict.set_label("Overwrite permanently deletes the file already here.");
                 return;
             }
             verdict.set_label("Checking whether the contents match…");
@@ -17580,6 +17603,16 @@ fn transfer_outcome(
 fn renamed_outcome(message: String, from: String, to: String) -> JobOutcome {
     match native_core::fingerprint(&to) {
         Ok(fp) => JobOutcome::undo(message, UndoAction::Renamed { from, to, fp }),
+        Err(err) => JobOutcome::message(format!("{message} (Undo not available: {err})")),
+    }
+}
+
+/// S4 0.9.40: the batch form of `renamed_outcome`. The batch rename and the
+/// folder extension fix both use it, so a finished batch is never reported
+/// as "Operation failed" when a fingerprint cannot be taken afterwards.
+fn batch_renamed_outcome(message: String, items: Vec<ResolvedItem>) -> JobOutcome {
+    match items.iter().map(|item| native_core::fingerprint(&item.to)).collect::<Result<Vec<_>, _>>() {
+        Ok(fps) => JobOutcome::undo(message, UndoAction::BatchRenamed { items, fps }),
         Err(err) => JobOutcome::message(format!("{message} (Undo not available: {err})")),
     }
 }
@@ -18205,7 +18238,13 @@ fn viewing_trash(state: &Rc<RefCell<AppState>>) -> bool {
         .borrow()
         .cwd
         .real_path()
-        .is_some_and(|path| path.to_string_lossy().contains("/Trash/files"))
+        .is_some_and(|path| {
+            // S4 0.9.40: a drive's own Trash (`.Trash-1000/files`) counts too,
+            // so its menu offers Restore, not "Move to Trash". The name check
+            // comes first so an ordinary folder never reaches the file system.
+            let text = path.to_string_lossy();
+            (text.contains("/Trash/files") || text.contains("/.Trash")) && native_core::in_trash_files(path)
+        })
 }
 
 /// Puts the selected trashed items back where they came from. Until this
@@ -18237,7 +18276,7 @@ fn restore_trash_selection(state: Rc<RefCell<AppState>>, ui: Ui) {
         format!("Restoring {count} item{}", plural(count)),
         move || {
             restore_each(&paths, &|path| {
-                native_core::restore_from_trash(std::slice::from_ref(&path.to_string()))
+                native_core::restore_trash_item(path)
             })
             .map(JobOutcome::message)
         },
@@ -19103,8 +19142,8 @@ fn perform_undo(action: UndoAction) -> Result<JobOutcome, String> {
             if was_copy {
                 history_trash_copies(items, fps, "Undo", "Undid paste: moved to Trash")
             } else {
-                let reciprocal = reciprocal_move(items, fps, "Undo")?;
-                Ok(JobOutcome::reciprocal("Undid move", reciprocal))
+                let entry = reciprocal_move(items, fps, "Undo")?;
+                Ok(moved_back_outcome("Undid move", "Redo", entry))
             }
         }
         UndoAction::Trashed { receipts, fps } => {
@@ -19365,7 +19404,7 @@ fn reciprocal_move(
     items: Vec<ResolvedItem>,
     fps: Vec<native_core::Fingerprint>,
     verb: &str,
-) -> Result<UndoAction, String> {
+) -> Result<Result<UndoAction, String>, String> {
     if items.len() != fps.len() {
         return Err(format!("{verb} refused: history entry is malformed"));
     }
@@ -19380,11 +19419,29 @@ fn reciprocal_move(
         }
     }
     let swapped = native_core::restore_moved_items(&items).map_err(|err| format!("{verb} refused: {err}"))?;
+    // R7 0.9.40: the move back has happened. A fingerprint that fails now
+    // only costs the opposite step; it must not turn the finished move into
+    // "Operation failed".
+    Ok(moved_back_entry(swapped))
+}
+
+/// The opposite history entry for items a move Undo/Redo just put back, or
+/// the reason there is none.
+fn moved_back_entry(swapped: Vec<ResolvedItem>) -> Result<UndoAction, String> {
     let fps = swapped
         .iter()
         .map(|item| native_core::fingerprint(&item.to))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(UndoAction::Pasted { items: swapped, was_copy: false, fps })
+}
+
+/// What a finished move Undo/Redo tells the user: `done` alone when the
+/// opposite step was recorded, otherwise why that step is not available.
+fn moved_back_outcome(done: &str, opposite: &str, entry: Result<UndoAction, String>) -> JobOutcome {
+    match entry {
+        Ok(reciprocal) => JobOutcome::reciprocal(done, reciprocal),
+        Err(err) => JobOutcome::message(format!("{done} ({opposite} not available: {err})")),
+    }
 }
 
 fn redo_label(action: &UndoAction) -> String {
@@ -19432,8 +19489,8 @@ fn perform_redo(action: UndoAction) -> Result<JobOutcome, String> {
             if was_copy {
                 history_trash_copies(items, fps, "Redo", "Redid paste: moved to Trash")
             } else {
-                let reciprocal = reciprocal_move(items, fps, "Redo")?;
-                Ok(JobOutcome::reciprocal("Redid move", reciprocal))
+                let entry = reciprocal_move(items, fps, "Redo")?;
+                Ok(moved_back_outcome("Redid move", "Undo", entry))
             }
         }
     }
@@ -19919,14 +19976,8 @@ fn show_batch_rename_dialog(state: Rc<RefCell<AppState>>, ui: Ui, entries: Vec<E
                     format!("Renaming {count} item{}", plural(count)),
                     move || {
                         let items = native_core::batch_rename(&requests)?;
-                        let fps = items
-                            .iter()
-                            .map(|item| native_core::fingerprint(&item.to))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        Ok(JobOutcome::undo(
-                            format!("Renamed {} item{}", items.len(), plural(items.len())),
-                            UndoAction::BatchRenamed { items, fps },
-                        ))
+                        let message = format!("Renamed {} item{}", items.len(), plural(items.len()));
+                        Ok(batch_renamed_outcome(message, items))
                     },
                     |_, _, _| {},
                 );
@@ -21985,10 +22036,7 @@ fn d383_fix_folder(state: Rc<RefCell<AppState>>, ui: Ui) {
             }
             let items = native_core::batch_rename(&requests)?;
             let message = format!("Fixed {} extension{} ({skipped} skipped)", items.len(), plural(items.len()));
-            Ok(match items.iter().map(|item| native_core::fingerprint(&item.to)).collect::<Result<Vec<_>, _>>() {
-                Ok(fps) => JobOutcome::undo(message, UndoAction::BatchRenamed { items, fps }),
-                Err(err) => JobOutcome::message(format!("{message} (Undo not available: {err})")),
-            })
+            Ok(batch_renamed_outcome(message, items))
         },
         |_, _, _| {},
     );
@@ -53561,5 +53609,70 @@ mod audit_config_save_tests {
         let tile = css_contrast(tile_fg, tile_bg);
         assert!(sidebar >= 4.5 && tile >= 4.5,
             "active hovered sidebar detail is {sidebar:.2}:1 and hovered Home tile detail is {tile:.2}:1, both need 4.5:1");
+    }
+}
+
+#[cfg(test)]
+mod audit_0940_tests {
+    use super::*;
+
+    /// R1: a batch rename that happened but could not fingerprint its result
+    /// is reported done with the reason Undo is missing, never as an error.
+    #[test]
+    fn batch_rename_without_fingerprint_is_reported_done_r1_0940() {
+        let gone = std::env::temp_dir().join(format!("wf-r1-0940-{}-absent", std::process::id()));
+        let items = vec![native_core::ResolvedItem {
+            from: "/nowhere/old".to_string(),
+            to: gone.to_string_lossy().into_owned(),
+        }];
+        let outcome = batch_renamed_outcome("Renamed 1 item".to_string(), items);
+        assert!(outcome.undo.is_none());
+        assert!(outcome.message.starts_with("Renamed 1 item (Undo not available: "), "{}", outcome.message);
+    }
+
+    /// R2: the inline rename keeps the reason Undo is missing in the status.
+    #[test]
+    fn inline_rename_keeps_missing_undo_reason_r2_0940() {
+        assert_eq!(inline_renamed_message("a", "b", None), "Renamed a to b");
+        assert_eq!(
+            inline_renamed_message("a", "b", Some("gone")),
+            "Renamed a to b (Undo not available: gone)"
+        );
+    }
+
+    /// R3: an incoming folder over an existing FILE is a file clash, not a
+    /// folder clash, so the dialog names the file being deleted.
+    #[test]
+    fn incoming_folder_over_file_is_not_a_folder_clash_r3_0940() {
+        let root = std::env::temp_dir().join(format!("wf-r3-0940-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("in/x")).unwrap();
+        fs::create_dir_all(root.join("here/d")).unwrap();
+        fs::create_dir_all(root.join("in/d")).unwrap();
+        fs::write(root.join("here/x"), b"file").unwrap();
+        let folder_over_file = vec![(root.join("in/x"), root.join("here/x"))];
+        let folder_over_folder = vec![(root.join("in/d"), root.join("here/d"))];
+        assert_eq!(folder_clashes(&folder_over_file), 0);
+        assert_eq!(folder_clashes(&folder_over_folder), 1);
+        let both: Vec<_> = folder_over_file.iter().chain(&folder_over_folder).cloned().collect();
+        assert_eq!(folder_clashes(&both), 1);
+        let (_, warning) = conflict_dialog_text(&["x".to_string(), "d".to_string()], folder_clashes(&both));
+        assert!(warning.as_deref().is_some_and(|text| text.ends_with(MIXED_OVERWRITE_WARNING)), "{warning:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// R7: a move Undo/Redo that put the items back but could not fingerprint
+    /// them is reported done with the reason the opposite step is missing.
+    #[test]
+    fn move_back_without_fingerprint_is_reported_done_r7_0940() {
+        let gone = std::env::temp_dir().join(format!("wf-r7-0940-{}-absent", std::process::id()));
+        let entry = moved_back_entry(vec![native_core::ResolvedItem {
+            from: "/nowhere/old".to_string(),
+            to: gone.to_string_lossy().into_owned(),
+        }]);
+        assert!(entry.is_err());
+        let outcome = moved_back_outcome("Undid move", "Redo", entry);
+        assert!(outcome.reciprocal.is_none());
+        assert!(outcome.message.starts_with("Undid move (Redo not available: "), "{}", outcome.message);
     }
 }
