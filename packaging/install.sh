@@ -193,6 +193,12 @@ restart_portal() {
 write_qt_env() {
   # S14 0.9.39: a file of the same name that this installer did not write is
   # the user's own; it is never overwritten, just as remove_qt_env never removes it.
+  # 0.9.40 audit: a symbolic link is never this installer's (it writes a plain
+  # file), and `>` would follow even a dangling one and create its target.
+  if [ -L "$qt_env_conf" ]; then
+    say "  leaving $qt_env_conf alone: it is a link this installer did not make"
+    return 0
+  fi
   if [ -e "$qt_env_conf" ] && ! head -n1 "$qt_env_conf" 2>/dev/null | grep -qF -- "$qt_env_marker"; then
     say "  leaving $qt_env_conf alone: this installer did not write it"
     return 0
@@ -207,6 +213,10 @@ write_qt_env() {
 }
 
 remove_qt_env() {
+  if [ -L "$qt_env_conf" ]; then
+    say "  leaving $qt_env_conf alone: it is a link this installer did not make"
+    return 0
+  fi
   [ -f "$qt_env_conf" ] || return 0
   if ! head -n1 "$qt_env_conf" | grep -qF -- "$qt_env_marker"; then
     say "  leaving $qt_env_conf alone: this installer did not write it"
