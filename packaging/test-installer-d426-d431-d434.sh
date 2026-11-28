@@ -284,6 +284,25 @@ run_chooser_line_only_no_saved_choice_d467_0940() {
   echo "PASS: D-467 0.9.40 chooser line alone, no saved choice: line removed"
 }
 
+run_no_portal_removes_marked_qt_env_d473_0940() {
+  local project="$fake/qtleft-project" home="$fake/qtleft-home"
+  local qt="$home/config/environment.d/95-wayfinder-qt.conf"
+  make_project "$project"
+  mkdir -p "$(dirname "$qt")"
+  printf '# written by the Wayfinder installer (--kde-apps)\nQT_QPA_PLATFORMTHEME=xdgdesktopportal\n' > "$qt"
+  HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+    PATH="$fake/bin:$PATH" WAYFINDER_INSTALL_NO_RESTART=1 WF_PORTAL_CALLS="$fake/qtleft.calls" \
+    bash "$project/packaging/install.sh" --no-build --no-portal > "$fake/qtleft.out"
+  [ ! -e "$qt" ] || { echo "FAIL: D-473 0.9.40 --no-portal kept the Qt setting it wrote"; return 1; }
+  printf 'QT_QPA_PLATFORMTHEME=kde\n' > "$qt"
+  HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+    PATH="$fake/bin:$PATH" WAYFINDER_INSTALL_NO_RESTART=1 WF_PORTAL_CALLS="$fake/qtleft.calls" \
+    bash "$project/packaging/install.sh" --no-build --no-portal > "$fake/qtleft2.out"
+  [ "$(cat "$qt")" = "QT_QPA_PLATFORMTHEME=kde" ] \
+    || { echo "FAIL: D-473 0.9.40 --no-portal touched a Qt setting it did not write"; return 1; }
+  echo "PASS: D-473 0.9.40 --no-portal removes only the Qt setting it wrote"
+}
+
 run_missing_gtk_refuses_s7_0940() {
   local project="$fake/gtk-project" home="$fake/gtk-home" lddbin="$fake/gtk-ldd"
   make_project "$project"
@@ -340,4 +359,5 @@ run_kde_apps_keeps_users_file_s14
 run_kde_apps_dangling_link_0940
 run_missing_gtk_refuses_s7_0940
 run_chooser_line_only_no_saved_choice_d467_0940
-echo "ALL PASS (12 tests)"
+run_no_portal_removes_marked_qt_env_d473_0940
+echo "ALL PASS (13 tests)"
