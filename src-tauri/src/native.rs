@@ -18317,7 +18317,7 @@ fn restore_trash_selection(state: Rc<RefCell<AppState>>, ui: Ui) {
 ///
 /// `restore_one` is a parameter so the counting and the wording can be
 /// tested without a real Trash; production passes
-/// `native_core::restore_from_trash`.
+/// `native_core::restore_trash_item`.
 fn restore_each(
     paths: &[String],
     restore_one: &dyn Fn(&str) -> Result<(), String>,
@@ -24693,7 +24693,7 @@ mod tests {
 
         // Exactly what the Restore menu item runs.
         let message = restore_each(&[selected], &|path| {
-            native_core::restore_from_trash(std::slice::from_ref(&path.to_string()))
+            native_core::restore_trash_item(path)
         })
         .expect("a restorable item must not report failure");
 

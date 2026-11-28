@@ -3350,6 +3350,7 @@ pub fn trash_paths(paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn restore_from_trash(paths: &[String]) -> Result<(), String> {
     let home = std::env::var("HOME").map_err(|_| "no HOME".to_string())?;
     let trash = Path::new(&home).join(".local/share/Trash");
