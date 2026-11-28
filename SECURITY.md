@@ -1,6 +1,6 @@
 # Reporting a security problem
 
-Wayfinder is alpha software, and one half of it is a **portal backend**: a
+Wayfinder is beta software, and one half of it is a **portal backend**: a
 service that any program on your machine can send requests to over D-Bus, and
 that hands file paths back to whoever asked. That is the part worth attacking,
 and the part I most want to hear about.

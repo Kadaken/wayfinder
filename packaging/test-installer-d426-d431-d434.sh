@@ -268,6 +268,31 @@ run_kde_apps_dangling_link_0940() {
   echo "PASS: 0.9.40 --kde-apps never writes through a dangling link"
 }
 
+run_missing_gtk_refuses_s7_0940() {
+  local project="$fake/gtk-project" home="$fake/gtk-home" lddbin="$fake/gtk-ldd"
+  make_project "$project"
+  mkdir -p "$lddbin"
+  printf '#!/bin/sh\necho "\tlibgtk-4.so.1 => not found"\necho "\tlibc.so.6 => /lib64/libc.so.6"\n' > "$lddbin/ldd"
+  chmod +x "$lddbin/ldd"
+  local rc=0
+  HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+    PATH="$lddbin:$fake/bin:$PATH" WAYFINDER_INSTALL_NO_RESTART=1 WF_PORTAL_CALLS="$fake/gtk.calls" \
+    bash "$project/packaging/install.sh" --no-build --no-portal > "$fake/gtk.out" 2>&1 || rc=$?
+  [ "$rc" = 1 ] \
+    || { echo "FAIL: S7 0.9.40 install with no GTK 4 exited $rc, not 1"; return 1; }
+  grep -q 'cannot start on this machine' "$fake/gtk.out" && grep -q 'libgtk-4.so.1' "$fake/gtk.out" \
+    || { echo "FAIL: S7 0.9.40 install with no GTK 4 did not name the missing library"; return 1; }
+  ! grep -q 'Run .wayfinder. to open it' "$fake/gtk.out" \
+    || { echo "FAIL: S7 0.9.40 install with no GTK 4 still said to run it"; return 1; }
+  [ ! -e "$home/.local/bin/wayfinder-native" ] \
+    || { echo "FAIL: S7 0.9.40 install with no GTK 4 copied the program"; return 1; }
+  HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+    PATH="$lddbin:$fake/bin:$PATH" bash "$project/packaging/install.sh" --check --no-portal > "$fake/gtk-check.out" 2>&1 || true
+  grep -q 'cannot start on this machine' "$fake/gtk-check.out" \
+    || { echo "FAIL: S7 0.9.40 --check did not report the missing GTK 4"; return 1; }
+  echo "PASS: S7 0.9.40 a machine with no GTK 4 is refused, nothing copied"
+}
+
 run_no_session_bus_test_s7() {
   local project="$fake/nobus-project" home="$fake/nobus-home" bin="$fake/nobus-bin"
   make_project "$project"
@@ -297,4 +322,5 @@ run_dry_run_folder_test_d452
 run_no_session_bus_test_s7
 run_kde_apps_keeps_users_file_s14
 run_kde_apps_dangling_link_0940
-echo "ALL PASS (10 tests)"
+run_missing_gtk_refuses_s7_0940
+echo "ALL PASS (11 tests)"
