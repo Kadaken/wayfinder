@@ -2106,21 +2106,38 @@ fn picker_write_answer(out_file: &str, output: &str, code: i32) {
     }
 }
 
+/// 0.9.40 audit (D-484): the answer file holds one path per line, so a name
+/// with a line break in it would reach the asking program as two paths, the
+/// second one never picked. Such a pick is refused with this message. Names
+/// are passed exactly as they are: trimming spaces would name another file.
+fn picker_unpassable(paths: &[String]) -> Option<String> {
+    let bad = paths.iter().find(|path| path.contains('\n'))?;
+    let name = Path::new(bad).file_name().map(|n| n.to_string_lossy().replace('\n', " ")).unwrap_or_default();
+    Some(format!("\"{name}\" has a line break in its name, so it cannot be handed to the other program. Rename it first."))
+}
+
+/// The answer text for a finished pick, or `None` when a path cannot be
+/// written as one line (D-484).
+fn picker_output(paths: Vec<String>) -> Option<String> {
+    if picker_unpassable(&paths).is_some() {
+        return None;
+    }
+    let paths: Vec<String> = paths.into_iter().filter(|path| !path.is_empty()).collect();
+    if paths.is_empty() {
+        return Some(String::new());
+    }
+    Some(format!("{}\n", paths.join("\n")))
+}
+
 fn picker_write_and_exit(picker: &PickerState, paths: Vec<String>, code: i32) -> ! {
-    let output = if code == 0 {
-        paths
-            .into_iter()
-            .map(|path| path.trim().to_string())
-            .filter(|path| !path.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
+    let (output, code) = if code == 0 {
+        match picker_output(paths) {
+            Some(output) => (output, 0),
+            // A refused pick is a failure, never a cancel or a partial answer.
+            None => (String::new(), 2),
+        }
     } else {
-        String::new()
-    };
-    let output = if output.is_empty() {
-        output
-    } else {
-        format!("{output}\n")
+        (String::new(), code)
     };
     if code == 0 {
         picker_write_result_meta(picker);
@@ -16168,6 +16185,10 @@ fn connect_picker_actions(state: &Rc<RefCell<AppState>>, ui: &Ui) {
                 });
                 return;
             }
+            if let Some(message) = picker_unpassable(&paths) {
+                ui.status.set_label(&message);
+                return;
+            }
             picker_write_and_exit(&picker, paths, 0);
         });
     }
@@ -16311,7 +16332,12 @@ fn open_entry(state: &Rc<RefCell<AppState>>, ui: &Ui, entry: Entry) {
     if let Some(picker) = active_picker {
         if !entry.is_dir && picker_entry_can_submit(&picker, &entry) {
             if let Some(real_path) = entry.source.real_path_string() {
-                picker_write_and_exit(&picker, vec![real_path], 0);
+                let paths = vec![real_path];
+                if let Some(message) = picker_unpassable(&paths) {
+                    ui.status.set_label(&message);
+                    return;
+                }
+                picker_write_and_exit(&picker, paths, 0);
             }
         }
         if entry.is_dir {
@@ -53653,6 +53679,20 @@ mod audit_config_save_tests {
 #[cfg(test)]
 mod audit_0940_tests {
     use super::*;
+
+    // D-484: a picked name with a line break is refused, never split into a
+    // second path; spaces at either end of a name are kept.
+    #[test]
+    fn picker_answer_never_splits_a_name_d484() {
+        let hostile = "/home/u/Downloads/x\n/home/u/.ssh/id_rsa".to_string();
+        assert_eq!(picker_output(vec!["/d/a".into(), hostile.clone()]), None);
+        let message = picker_unpassable(&[hostile]).expect("refused");
+        assert!(message.contains("line break") && !message.contains('\n'), "{message}");
+        assert_eq!(picker_output(vec!["/d/x ".into(), " /d/y".into()]).as_deref(), Some("/d/x \n /d/y\n"));
+        assert_eq!(picker_output(vec!["/d/a".into()]).as_deref(), Some("/d/a\n"));
+        assert_eq!(picker_output(Vec::new()).as_deref(), Some(""));
+        assert_eq!(picker_unpassable(&["/d/a b".into()]), None);
+    }
 
     /// R1: a batch rename that happened but could not fingerprint its result
     /// is reported done with the reason Undo is missing, never as an error.
