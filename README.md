@@ -417,7 +417,7 @@ use the `cargo` commands above.
 
 ## Help build it
 
-Alpha, and open about it. Bug reports, arguments about how it should behave and
+Beta, and open about it. Bug reports, arguments about how it should behave and
 rough patches are all welcome, and none of them need permission first:
 [CONTRIBUTING.md](CONTRIBUTING.md) says where each one goes.
 

@@ -227,6 +227,66 @@ wf_dep_report() {
   [ -z "$WF_DEPS_MISSING" ]
 }
 
+# 0.9.40 audit (S7): libraries the two programs cannot start without. One
+# missing is not a lost feature: Wayfinder does not open at all (a Fedora with
+# no GTK 4 got "Wayfinder will run" and then exit 127). Prints the missing
+# library names, space separated; prints nothing when ldd is absent.
+wf_required_missing() {
+  local bin
+  command -v ldd >/dev/null 2>&1 || return 0
+  for bin in "$@"; do
+    [ -f "$bin" ] || continue
+    # ldd exits 1 on a file that is not a program; that is not a missing library.
+    { LC_ALL=C ldd "$bin" 2>/dev/null || true; } | awk '/=> not found/ {print $1}'
+  done | sort -u | tr '\n' ' ' | sed 's/ $//'
+  return 0
+}
+
+# The package that carries one required library, per distribution. Empty when
+# the installer does not know it.
+wf_required_package() {
+  case "$1:$2" in
+    libgtk-4.so*:fedora|libgtk-4.so*:arch) echo gtk4 ;;
+    libgtk-4.so*:debian|libgtk-4.so*:suse) echo libgtk-4-1 ;;
+    libadwaita-1.so*:fedora|libadwaita-1.so*:arch) echo libadwaita ;;
+    libadwaita-1.so*:debian|libadwaita-1.so*:suse) echo libadwaita-1-0 ;;
+    libgraphene-1.0.so*:fedora|libgraphene-1.0.so*:arch) echo graphene ;;
+    libgraphene-1.0.so*:debian) echo libgraphene-1.0-0 ;;
+    libgraphene-1.0.so*:suse) echo libgraphene-1_0-0 ;;
+    libgstreamer-1.0.so*:fedora) echo gstreamer1 ;;
+    libgstreamer-1.0.so*:debian) echo libgstreamer1.0-0 ;;
+    libgstreamer-1.0.so*:arch) echo gstreamer ;;
+    libgstreamer-1.0.so*:suse) echo libgstreamer-1_0-0 ;;
+    libgstapp-1.0.so*:fedora) echo gstreamer1-plugins-base ;;
+    libgstapp-1.0.so*:debian) echo libgstreamer-plugins-base1.0-0 ;;
+    libgstapp-1.0.so*:arch) echo gst-plugins-base-libs ;;
+    libgstapp-1.0.so*:suse) echo libgstapp-1_0-0 ;;
+    *) echo "" ;;
+  esac
+}
+
+# Says plainly that Wayfinder cannot start and what to install. $1 is the
+# space-separated list from wf_required_missing.
+wf_required_advise() {
+  local lib distro cmd pkg all=""
+  distro="$(wf_distro)"
+  cmd="$(wf_install_command "$distro")"
+  printf '\nWayfinder cannot start on this machine. These libraries are missing:\n'
+  for lib in $1; do
+    printf '  %s\n' "$lib"
+    pkg="$(wf_required_package "$lib" "$distro")"
+    [ -n "$pkg" ] && all="$all $pkg"
+  done
+  all="$(printf '%s\n' $all | sort -u | tr '\n' ' ')"
+  all="${all% }"
+  if [ -n "$cmd" ] && [ -n "$all" ]; then
+    printf '\nInstall them, then run this installer again:\n\n  %s %s\n\n' "$cmd" "$all"
+  else
+    printf '\nInstall them with your package manager (GTK 4 and libadwaita),\n'
+    printf 'then run this installer again.\n'
+  fi
+}
+
 # What to say once the report is printed. $1 is 1 when the installer has been
 # told it may install the missing pieces itself.
 wf_dep_advise() {

@@ -90,6 +90,8 @@ if [ "$with_portal" = 0 ] && [ "$uninstall" = 0 ]; then
 fi
 
 if [ "$check_only" = 1 ]; then
+  required_missing="$(wf_required_missing "$root/src-tauri/target/release/wayfinder-native" "$root/src-tauri/target/release/wayfinder-portal")"
+  [ -n "$required_missing" ] && wf_required_advise "$required_missing"
   wf_dep_report || true
   # D-426: --check reports the install command but never runs it.
   wf_dep_advise 0 || true
@@ -386,6 +388,19 @@ if [ -n "${WF_DEPS_MISSING:-}" ] && [ "$with_codecs" = 1 ] && [ "$dry" != 1 ] &&
   say ""
   say "Checking again:"
   wf_dep_report || true
+fi
+
+# 0.9.40 audit (S7): a program that cannot start is not installed. Nothing has
+# been copied yet, so stopping here leaves the machine as it was.
+required_missing="$(wf_required_missing "$bin_src/wayfinder-native" "$bin_src/wayfinder-portal")"
+if [ -n "$required_missing" ]; then
+  wf_required_advise "$required_missing"
+  if [ "$dry" = 1 ]; then
+    say "  would: stop here and install nothing"
+    exit 0
+  fi
+  say "Nothing was installed."
+  exit 1
 fi
 
 say "Installing Wayfinder into $prefix"
