@@ -46,6 +46,15 @@
   </screenshots>
 
   <releases>
+    <release version="0.9.42" date="2026-11-28">
+      <description>
+        <p>Release-audit fixes: the file dialog never hands a program a file you
+        did not pick, renames and move Undo that worked are reported as
+        done, Restore and Empty Trash work in a drive's own Trash, Overwrite warns
+        when a folder replaces a file, and the installer refuses a machine that
+        lacks GTK 4 instead of installing a program that cannot start.</p>
+      </description>
+    </release>
     <release version="0.9.41" date="2026-11-27">
       <description>
         <p>Updates are signed. Wayfinder checks a Kadaken signature on the
