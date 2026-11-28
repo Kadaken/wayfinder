@@ -4,6 +4,26 @@ Dates are the day the work landed. Versions follow
 [semantic versioning](https://semver.org): until 1.0 the interface may still
 change between releases.
 
+## 0.9.42 — 28 November 2026
+
+### Security
+- The file dialog never hands a program a file you did not pick. A file whose name has a line break in it is refused with a message, and names with spaces at either end are passed exactly; before, such a name could reach the program as a second path (D-484).
+
+### Fixed
+- `install.sh --no-portal` also removes the Qt setting `--kde-apps` wrote, so KDE apps stop using the file-dialog theme once the Wayfinder dialog is gone. A setting it did not write is kept (D-473).
+- A batch rename that worked but could not record its Undo is reported as done, not as "Operation failed" (D-474).
+- A rename typed in the row keeps saying why Undo is missing, instead of a plain "Renamed" (D-475).
+- Pasting a folder over a file of the same name counts as a file clash, so Overwrite's warning says the file is lost (D-476).
+- Restore works inside a drive's own Trash, including items whose Trash record names a path relative to the drive (D-477).
+- Empty Trash without the desktop's trash service empties every local Trash, the drives' as well as the home one (D-478).
+- `install.sh --kde-apps` never writes or removes through a link at its Qt settings path (D-479).
+- An Undo or Redo of a move that worked but could not record its opposite step says it was done and why the next step is missing (D-480).
+- The installer checks the libraries both programs need before copying anything. On a machine without GTK 4 or libadwaita it says Wayfinder cannot start there, names the packages to install, installs nothing and exits 1; `--check` reports the same (D-481).
+- README and SECURITY.md say beta, as the site does (D-482).
+
+### Tests
+- New tests: the status keeps the missing-Undo reason after a copy refreshes the folder, the Guide screenshot name uses only the checked step number, `--no-portal` removes a chooser line with no saved choice, and both transfer-report limits are pinned (D-483).
+
 ## 0.9.41 — 27 November 2026
 
 ### Security

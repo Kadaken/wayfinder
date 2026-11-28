@@ -1661,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "wayfinder"
-version = "0.9.41"
+version = "0.9.42"
 dependencies = [
  "base64",
  "blake2",
