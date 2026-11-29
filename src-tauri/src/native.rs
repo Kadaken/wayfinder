@@ -12997,10 +12997,12 @@ fn reapply_scroll(scroller: &gtk::ScrolledWindow, target: f64) {
     // the viewport (a blank list until the next wheel step re-anchors it).
     // The tick callback therefore re-emits value-changed once, outside the
     // layout, so GTK anchors on the row at the held offset.
-    // The same-folder refresh no longer reaches this: it keeps GTK focus on the
-    // row that takes a deleted row's place (`keep_place_after_removal`), so GTK
-    // never moves the offset during that layout. It stays for any other path
-    // where GTK moves the offset while the hold is on.
+    // `keep_place_after_removal` keeps GTK focus on the row that takes a
+    // deleted row's place, but GTK still moves the offset during same-folder
+    // refreshes in real use: scroll-jumps.log, 23 Nov 2026 20:11, on 0.9.29 or
+    // later, twelve moves in 3 s while a folder shrank (855 -> 323, 285, 247 ...),
+    // each put back by this hold. So the hold stays on every refresh path
+    // (D-371 re-check, 29 Nov 2026).
     let resync = Rc::new(Cell::new(false));
     // D-349: the guard used to come off after two steady frames (~33ms). GTK
     // lays the rows out again ~120-190ms after a refresh and recomputes the
@@ -15713,8 +15715,12 @@ fn parse_ppm(bytes: &[u8]) -> Option<(i32, i32, Vec<u8>)> {
 }
 
 /// D-372: longest a single poster job may run before it is finished anyway.
-/// Open question: whether 8 s is the right bound (a stalled corrupt file costs
-/// one poster slot for this long).
+/// A stalled corrupt file costs one of the two poster slots for this long, plus
+/// the ffmpeg fallback (about 0.1 s on a truncated file). Checked 29 Nov 2026:
+/// healthy 1080p and 4K H.264, HEVC, VP9 and AV1 posters take at most 0.26 s
+/// (66 runs, two at a time included) and truncated files fail in 14 ms, so 8 s
+/// cuts no healthy local poster; a shorter bound would only start cutting
+/// posters on slow mounts (rclone, network), which get posters too.
 const VIDEO_POSTER_TIMEOUT: Duration = Duration::from_secs(8);
 
 thread_local! {
