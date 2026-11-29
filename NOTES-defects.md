@@ -901,3 +901,9 @@ FIXED, TESTED (headless); the exact live trigger is UNPROVEN. Core `wf-freeze.59
   - D-371: reapply_scroll stays on same-folder refreshes. scroll-jumps.log 23 Nov 2026 20:11 (build 0.9.29 or later, all carry keep_place_after_removal): GTK moved the offset twelve times in 3 s during refreshes while a folder shrank, and the hold put it back each time. Deleting it would bring those moves back. The comment that said the same-folder refresh no longer reaches the hold was wrong and is corrected.
   - D-372: the 8 s poster bound stays. Healthy posters (1080p and 4K H.264, HEVC, VP9, AV1; 66 runs through the same playbin steps, two at a time included) took at most 0.26 s; truncated files failed in 14 ms; ffmpeg fallback at most 0.53 s. 8 s cuts no healthy local poster; a shorter bound would only cut posters on slow mounts, which also get posters.
   - "Audit steps 5-7" in old state notes were steps 5-7 of the 21 Nov 0.9.29 ship plan (tag, site, install): done since 0.9.29.
+- 29 Nov 2026 triage of the older OPEN lines:
+  - D-335 CLOSED: guide_toolbar_and_transfer_targets_d194b runs inside gtk_headless_suite (native.rs:30455), which passed in the 0.9.42 release chain (1 passed, 1061 s).
+  - D-357 CLOSED: same abort family as D-366 (fixed 36b705a, 21 Nov); 12 release chains 0.9.32 to 0.9.42 show no abort and no gtk_widget_is_ancestor line.
+  - D-407 CLOSED: the cut-off .mpg now says it cannot be played (CHANGELOG 0.9.32).
+  - D-359, D-360, D-361, D-362, D-363, D-365, D-366: closed by their own later lines above.
+  - D-339, D-345, D-406 open items: scroll-jumps.log analysis handed to Codex.
