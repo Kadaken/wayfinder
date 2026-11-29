@@ -14,8 +14,10 @@ home="$(mktemp -d "$scratch/wf-home232-XXXXXX")" || exit 97
 case "$home" in "$scratch"/wf-home232-??????) ;; *) echo "bad private home" >&2; exit 97;; esac
 echo "PRIVATE_HOME=$home" >&2
 bus_pid=""
+child=""
 cleanup() {
   trap - EXIT INT TERM
+  [ -n "$child" ] && kill -TERM "$child" 2>/dev/null && wait "$child" 2>/dev/null
   [ -n "$bus_pid" ] && kill -TERM "$bus_pid" 2>/dev/null
   case "$home" in "$scratch"/wf-home232-??????) rm -rf -- "$home";; esac
 }
@@ -85,9 +87,17 @@ if timeout 20 gdbus call --session --dest org.freedesktop.portal.Desktop \
   exit 97
 fi
 
-if [ "$#" -eq 0 ]; then
-  exec "$here/scripts/headless-gtk-test.sh" full
-fi
+[ "$#" -eq 0 ] && set -- full
 # Every argument, not just the first: the `--` mode takes a whole command
 # after it, and dropping the rest left xvfb-run printing its own usage.
-exec "$here/scripts/headless-gtk-test.sh" "$@"
+# Run it as a child, never `exec`: exec replaced this shell, so the EXIT trap
+# above never ran and every run left its bus daemon and its private HOME
+# behind (201 trees, 2.8 GB by 29 Nov 2026). Started in the background and
+# waited on, so a TERM from `timeout` reaches the trap at once instead of
+# after the whole suite; <&0 keeps stdin, which `&` would otherwise drop.
+"$here/scripts/headless-gtk-test.sh" "$@" <&0 &
+child=$!
+wait "$child"
+st=$?
+child=""
+exit "$st"
