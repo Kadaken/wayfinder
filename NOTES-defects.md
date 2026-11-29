@@ -906,4 +906,5 @@ FIXED, TESTED (headless); the exact live trigger is UNPROVEN. Core `wf-freeze.59
   - D-357 CLOSED: same abort family as D-366 (fixed 36b705a, 21 Nov); 12 release chains 0.9.32 to 0.9.42 show no abort and no gtk_widget_is_ancestor line.
   - D-407 CLOSED: the cut-off .mpg now says it cannot be played (CHANGELOG 0.9.32).
   - D-359, D-360, D-361, D-362, D-363, D-365, D-366: closed by their own later lines above.
-  - D-339, D-345, D-406 open items: scroll-jumps.log analysis handed to Codex.
+  - D-339, D-345, D-406 open items CLOSED on scroll-jumps.log (1,110 jumps, 19-26 Nov; Codex counted, recount by hand matches): no press-run after 20 Nov, no jump within 2 s of a move, paste, trash or delete after 19 Nov, no delayed wheel or key jump after 22 Nov. The log has no entry after 26 Nov 22:11, so 0.9.41/0.9.42 are not covered by it.
+  - Watch, no id yet: four jumps from 0 to 2,964-5,643 px with no input seen (24 Nov 17:55, 25 Nov 19:48 and 23:52; one 24 Nov 18:54 nine minutes after a click). Cause unknown; may be a wanted position restore on a new window.
