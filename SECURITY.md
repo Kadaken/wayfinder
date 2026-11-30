@@ -42,7 +42,7 @@ and say why rather than leave you waiting.
 
 ## What I have and have not checked myself
 
-As of 0.9.42: `cargo audit` reports no vulnerable dependency, and the refusals
+As of 0.9.43: `cargo audit` reports no vulnerable dependency, and the refusals
 above all have tests behind them. What follows is everything in the release
 audit that is reasoned about but **not measured**. It is here, in the file that
 ships, because a gap nobody wrote down is a gap nobody fixes. One item that
@@ -112,16 +112,95 @@ source produce byte-identical programs (checked again for 0.9.30).
    still works), a hard link in the staged output is refused, and the
    destination is checked again before each entry is moved. Archive listing
    and previews are not locked at all.
-13. **Updates are checksummed, not signed.** The update manifest is fetched
-   from kadaken.com over HTTPS with no redirects. Since 0.9.39 the download
-   checks each redirect before following it (at most three, each one HTTPS on
-   kadaken.com), and the file must match the manifest's size and SHA-256. A proxy set in the environment is used. The manifest itself is not
-   signed: whoever controls what kadaken.com serves controls the update.
+13. **The updater verifies a signed manifest.** It fetches the manifest and
+   detached Ed25519 signature over HTTPS from kadaken.com without redirects.
+   Wayfinder checks the signature with the built-in public key before parsing
+   the manifest. Archive downloads can follow up to three HTTPS redirects on
+   kadaken.com. The downloaded archive must match the signed size and SHA-256
+   before extraction. The updater uses any configured environment proxy.
 14. **"No other connections" is read from the source, not measured.**
    Wayfinder's own code talks only to kadaken.com, for the update check. GIO,
    GStreamer, the apps a file is opened with, and Ruffle can make their own
    connections, and no run has recorded every connection the installed
    program makes.
+
+## Release verification, 29 November 2026
+
+This record covers the 28 November release. Two clean rebuilds matched the
+shipped native and portal binaries. The audit reproduced clean-home test
+failures, including the test that needed a separately built binary and the
+Guide test that needed account-local helpers. It also confirmed problems
+with updater install choices and logging, unbounded crash reports and
+duplicate indexes, and the location of Trash receipts on custom XDG layouts.
+The following entries give the boundaries of the checks.
+
+- **Build provenance.** The original packager's tree status was not
+  recorded. Rebuilding the shipped programs proves reproducibility from
+  the tag. Future packaging must record the build commit and the result
+  of checking the complete tree for changes.
+- **Downloads.** GitHub published asset names and digests. Its archive URLs
+  redirected to its asset CDN, outside the audit's allowed hosts. The audit
+  verified the current archive downloaded directly from kadaken.com
+  and compared local copies of the two preceding archives against GitHub's
+  published digests. Fresh transfers of the GitHub archives and checksum
+  file were not tested.
+- **Reporting.** GitHub private reporting was enabled and the form led to
+  sign-in. The public issue tracker was reachable. Authenticated private
+  report delivery remains untested.
+- **File chooser.** The private bus run verified ordinary OpenFile and
+  Request.Close. An exact-release backend run with a fixture chooser
+  completed 198 calls without crashing. A scripted chooser returned the
+  two ordered URIs in the SaveFiles D-Bus test. End-to-end SaveFiles with
+  the actual picker window, mediation through the desktop frontend,
+  concurrent requests, the unrun portal tests and sustained hostile
+  input remain open.
+- **File operations.** Checks covered read-only and denied access, a
+  removed location, the free-space preflight, 100,000 entries, a 30-level
+  copy, cancellation and cross-device rollback. An earlier audit of the
+  same binary kept keyboard interaction working in three simulated
+  stale-mount trials. Physical unplug, eject, unmount, mid-write exhaustion,
+  crash-atomic rollback and larger or deeper transfers remain open.
+- **Parsers and boundaries.** Selected malformed inputs and length checks
+  were exercised. Coverage is incomplete across parsers, filename
+  encodings and lengths, control characters, descriptor binding and
+  path races, FFI callers, provider memory ceilings, dependency versions,
+  and which connections the helper processes and libraries can make.
+  History probes found no confirmed personal identifier or credential,
+  within the checks they ran.
+- **Desktop and capacity.** The private X11 run sampled contrast, keyboard
+  focus, controls and one minimum-window navigation path. The startup
+  measurement used fresh user state and a warm OS disk cache. Native
+  Wayland, other distributions, high DPI, spoken screen-reader use,
+  a full minimum-window workflow, cold starts, longer sessions and
+  saturation of preview, ZIP and update caches remain open.
+- **Installation and settings.** The run verified a private user install
+  with `--no-portal`, uninstall, local rollback and signed update
+  verification. It did not exercise system-wide or package installs,
+  chooser registration with a live desktop, all historical settings and
+  provider formats, a complete official-to-official automatic install
+  or proxy and split-network setups.
+
+## Wayfinder privacy, 29 November 2026
+
+Wayfinder saves settings and recent paths in
+`$XDG_CONFIG_HOME/wayfinder/native-config.json` (default `~/.config/wayfinder`).
+The recent-folder list holds up to 12 entries. Clear Recent in the app to
+remove the list. Settings backups can retain the previous copy. Preview and
+update files are local to `$XDG_CACHE_HOME/wayfinder` (default
+`~/.cache/wayfinder`). Crash reports, which can contain local paths, go to
+`$XDG_STATE_HOME/wayfinder` (default `~/.local/state/wayfinder`).
+Wayfinder does not send crash reports. Review a report before sharing it.
+
+Checking for updates sends the app name and version to kadaken.com. The
+server receives the connection address and time. Installing an update
+downloads its archive from the same site. The Options menu lets you check
+manually. Setup controls automatic checks.
+
+Some previews run a converter. Where a private network namespace is
+unavailable, the converter can use the network. Remote links inside a
+document can cause it to contact those external servers. Opening a file in
+another app gives that app its usual access. You can leave the preview pane
+closed for documents you do not want Wayfinder to preview.
 
 ## Supported versions
 

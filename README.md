@@ -23,13 +23,28 @@ Wayfinder is two programs from one source tree: the file manager, and the file
 dialog that other programs open when they ask you to pick a file. The installer
 sets up both.
 
+**Beta.** Moving a file to Trash lets you restore it while it is still there.
+Empty Trash and permanent deletion remove files for good. If you choose
+Overwrite, the replaced file is also lost for good.
+
 **A built archive, nothing to compile** — from
 [kadaken.com](https://kadaken.com/#wayfinder) or the
 [releases page](https://github.com/Kadaken/wayfinder/releases):
 
+For the archive from kadaken.com:
+
 ```bash
-tar xzf wayfinder-*-linux.tar.gz
-cd wayfinder-*-linux
+tar xzf wayfinder-linux-x64.tar.gz
+cd wayfinder-*-x86_64-linux/
+./packaging/install.sh
+```
+
+For the versioned x86-64 archive from GitHub, run these in a directory
+containing just the downloaded Wayfinder archive:
+
+```bash
+tar xzf wayfinder-*-x86_64-linux.tar.gz
+cd wayfinder-*-x86_64-linux/
 ./packaging/install.sh
 ```
 
@@ -57,7 +72,7 @@ Other ways to install:
 | `./packaging/install.sh --destdir /tmp/stage` | Stage the tree without touching the live system, for distribution packagers. |
 | `./packaging/install.sh --no-portal` | Installs the file manager. Removes an earlier Wayfinder file dialog from the same prefix and restores your previous chooser. |
 | `./packaging/install.sh --dry-run` | Print every step, change nothing. |
-| `./packaging/install.sh --uninstall` | Remove everything it installed. Your settings in `~/.config/wayfinder` are kept. |
+| `./packaging/install.sh --uninstall` | Remove the Wayfinder programs and registrations. Your settings, shared desktop and MIME files, refreshed caches and empty directories may remain. |
 
 If `~/.local/bin` is not in your `PATH`, the installer says so.
 
@@ -87,6 +102,9 @@ through a real `flatpak-builder` run yet.
 - `gvfs-fuse` — the local filesystem bridge GVfs mounts (SMB and other network/virtual shares) onto; without it, mounted shares have no local path Wayfinder can browse
 - A freedesktop icon theme (`breeze-icons`, `papirus-icon-theme`, etc.)
 - GTK 4 and libadwaita runtime libraries — required by the native app
+- The prebuilt Linux archive requires glibc 2.39 or later and the GStreamer
+  1.0 runtime libraries `libgstreamer-1.0.so.0` and `libgstapp-1.0.so.0`.
+  Additional GStreamer codec plugins enable more preview formats.
 
 ---
 
@@ -394,7 +412,8 @@ git clone https://github.com/Kadaken/wayfinder.git
 cd wayfinder
 
 # Test suite
-cargo test --manifest-path src-tauri/Cargo.toml
+scripts/run232.sh -- env -u WAYFINDER_HEADLESS_GTK_TEST \
+  cargo test --release --manifest-path src-tauri/Cargo.toml --no-fail-fast -- --test-threads=1
 
 # Optimized binary
 cargo build --release --manifest-path src-tauri/Cargo.toml

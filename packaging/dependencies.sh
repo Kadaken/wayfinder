@@ -110,12 +110,12 @@ wf_dep_ok() {
         && wf_gst_inspect libav
       ;;
     pixbuf)
-      # gdk-pixbuf is a hard requirement of the binary itself, so if the app
-      # links it at all this passes. Checked anyway, because a stripped
-      # container can have the library and no loaders.
-      [ -n "$(ls -A /usr/lib64/gdk-pixbuf-2.0/*/loaders 2>/dev/null \
-              || ls -A /usr/lib/*/gdk-pixbuf-2.0/*/loaders 2>/dev/null)" ] \
-        || command -v gdk-pixbuf-query-loaders >/dev/null 2>&1
+      local probe="${WF_PIXBUF_PROBE:-}" status
+      [ -x "$probe" ] || return 2
+      timeout 15s "$probe" --check-image-loader >/dev/null 2>&1 && return 0
+      status=$?
+      [ "$status" = 1 ] && return 1
+      return 2
       ;;
     gvfs)
       command -v gio >/dev/null 2>&1 && gio mount --list --schemes 2>/dev/null | grep -q smb
@@ -201,8 +201,9 @@ wf_install_command() {
 # Prints the state of every item. Sets WF_DEPS_MISSING to the keys that are
 # not there. Returns 0 when nothing is missing.
 wf_dep_report() {
-  local key
+  local key status
   WF_DEPS_MISSING=""
+  WF_DEPS_UNVERIFIED=0
   printf '\n'
   printf 'What Wayfinder uses on this machine\n'
   printf -- '-----------------------------------\n'
@@ -210,6 +211,12 @@ wf_dep_report() {
     if wf_dep_ok "$key"; then
       printf '  [ok]      %s\n' "$(wf_dep_title "$key")"
     else
+      status=$?
+      if [ "$status" = 2 ] && [ "$key" = pixbuf ]; then
+        printf '  [unverified] %s (the PNG decode probe could not run)\n' "$(wf_dep_title "$key")"
+        WF_DEPS_UNVERIFIED=1
+        continue
+      fi
       printf '  [MISSING] %s\n' "$(wf_dep_title "$key")"
       printf '            without it, %s\n' "$(wf_dep_cost "$key")"
       WF_DEPS_MISSING="$WF_DEPS_MISSING $key"
@@ -292,6 +299,10 @@ wf_required_advise() {
 wf_dep_advise() {
   local may_install="${1:-0}" distro packages key all cmd
   if [ -z "${WF_DEPS_MISSING:-}" ]; then
+    if [ "${WF_DEPS_UNVERIFIED:-0}" = 1 ]; then
+      printf '\nImage preview readiness could not be verified. Run this check again after building Wayfinder.\n'
+      return 0
+    fi
     printf '\nEverything Wayfinder needs is already here. Previews, video\n'
     printf 'posters and network shares will all work.\n'
     return 0

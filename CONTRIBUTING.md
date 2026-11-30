@@ -40,13 +40,16 @@ logic; the split is only in how each one is started.
 ## Running the tests
 
 ```bash
-cd src-tauri
-cargo test --release --bins
+scripts/run232.sh -- env -u WAYFINDER_HEADLESS_GTK_TEST \
+  cargo test --release --manifest-path src-tauri/Cargo.toml --no-fail-fast -- --test-threads=1
 ```
 
-The long one is a headless GTK suite that drives real windows; it takes about
-eight minutes and it is the one that catches layout regressions. No test should
-need anything from your home folder — if one does, that is a bug, so report it.
+The wrapper starts a private X11 display and D-Bus session. It creates the
+fresh XDG directories and the disposable `wf-home232-*` home the Trash tests
+expect. It needs Xvfb and xdotool.
+
+Run the longer GTK and Guide suite separately from the repository root with
+`scripts/run232.sh` and no arguments.
 
 ## Sending a change
 
@@ -54,7 +57,7 @@ need anything from your home folder — if one does, that is a bug, so report it
 2. Keep one change per branch, and say in the commit message what was wrong
    before, not only what the code now does.
 3. Add or adjust a test if the change is something a test could have caught.
-4. Run `cargo test --release --bins` and `cargo clippy` before you open the
+4. Run the tests above and `cargo clippy` before you open the
    pull request. Say in the pull request if something failed and why you think
    it is unrelated — that is more useful than a green tick you had to fight for.
 5. Open the pull request against `main`.

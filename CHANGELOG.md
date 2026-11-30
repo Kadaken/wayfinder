@@ -4,6 +4,58 @@ Dates are the day the work landed. Versions follow
 [semantic versioning](https://semver.org): until 1.0 the interface may still
 change between releases.
 
+## 0.9.43 — 30 November 2026
+
+### Security
+- File dialogs close when the app that opened them disconnects. The portal also limits the number of requests it can queue (D-525).
+- Wayfinder looks in system directories when it launches tools for files, previews and updates (D-518).
+- Settings and diagnostics use private permissions. Wayfinder keeps a limited set of recent crash reports (D-517).
+- Wayfinder stops oversized update downloads and removes incomplete archives (D-514).
+- A large settings file or archive listing cannot make Wayfinder read without a limit (D-507).
+- Wayfinder keeps readable settings and asks before turning on daily update checks (D-506).
+- The Wayfinder privacy notes list local data, update traffic and preview helper access (D-502).
+- The security notes explain how updates are signed and what the release audit checked (D-490).
+
+### Fixed
+- Screen readers can name the pane toggles even when a theme icon is missing (D-523).
+- Drive refresh is shared across windows, and unchanged snapshots stay on disk untouched (D-519).
+- Updates keep your file chooser choice and reopen Wayfinder with the log location if installation fails (D-516).
+- Wayfinder limits the memory and disk space used for finding originals (D-515).
+- Wayfinder follows the desktop appearance and grows its text when GTK text size increases (D-513).
+- The installer tries to decode a PNG so it can tell you if the image loader works (D-512).
+- Undo restores trashed files when the desktop uses a custom data directory (D-508).
+- Crash messages include the bug report link even when the report cannot be saved (D-504).
+
+### Website and install notes
+- Public download counts show totals and hide groups with too few downloads to report (D-522).
+- The download page explains Linux requirements, which apps can use the file chooser, and what data stays on your computer (D-521).
+- The download button uses a plain label when the version feed is unavailable (D-520).
+- The uninstall instructions say which desktop files and caches can stay behind (D-489).
+- The README explains Trash, overwrite and permanent deletion before the download links (D-487).
+- The README shows how to unpack either archive name (D-486).
+- The README lists the GStreamer libraries and glibc version Wayfinder needs (D-485).
+
+### Release checks and tests
+- The Guide GTK test uses a Python fixture from the checkout and can run from an empty home (D-526).
+- The GTK tests cover the update signature refusal and restoring a file from a drive’s Trash (D-524).
+- The release checks require SHA256SUMS.txt and one new commit after the last published release (D-511).
+- Release checks scan staged files and image metadata for private identifiers and check the full release history for secrets (D-510).
+- The release audit compares the tag with the commit recorded in the archive (D-509).
+- Release checks compare the archive with the signed update manifest and checksum file (D-505).
+- The contributor test command builds the program needed for its startup check (D-503).
+- The changelog and update manifest use the release commit date in UTC (D-501).
+- The release checks include the Wayfinder version in Cargo.lock (D-500).
+- The Linux archive includes the licence and notice files for its dependencies (D-499).
+- The verification record lists the other installation and update paths still to test (D-498).
+- The verification record lists the desktop, accessibility and capacity checks still to run (D-497).
+- The verification record states the limits of parser, helper and history checks (D-496).
+- The verification record lists the disk, drive and transfer cases still to test (D-495).
+- The verification record lists the file chooser cases still to test (D-494).
+- The verification record says how far the private report form was checked (D-493).
+- The verification record distinguishes GitHub asset metadata from archives that were downloaded (D-492).
+- The verification record states which build facts the archive can prove (D-491).
+- The picker code documents both signals and when it is safe to send them (D-488).
+
 ## 0.9.42 — 28 November 2026
 
 ### Security

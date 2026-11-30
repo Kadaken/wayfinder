@@ -1,0 +1,34 @@
+--- a/privacy.html
++++ b/privacy.html
+@@ -129,6 +129,31 @@
+           source code, or anyone else's data in a report.
+         </p>
+       </section>
++      <section class="thing">
++        <h2>Wayfinder privacy</h2>
++        <p>Updated 29 November 2026.</p>
++        <p>
++          Wayfinder saves your settings and recent file and folder paths in
++          its local XDG config directory. Clear Recent in Wayfinder to remove
++          those lists. A settings backup can hold the previous copy. Preview
++          and update files are stored in the local cache, and crash reports
++          are kept in the local state directory. Wayfinder does not send
++          crash reports.
++        </p>
++        <p>
++          When you check for updates, Wayfinder sends the app name and
++          version to kadaken.com. The site receives the connection address
++          and time, and supplies the update archive. Check manually in
++          Options or choose daily checks in Setup.
++        </p>
++        <p>
++          Some previews use a converter. If the system cannot start it with
++          a private network namespace, the converter can contact servers
++          linked from a document. Close the preview pane to avoid previewing
++          documents you do not trust.
++        </p>
++      </section>
++
+     </main>
+
+     <footer>

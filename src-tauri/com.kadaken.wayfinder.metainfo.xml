@@ -46,6 +46,15 @@
   </screenshots>
 
   <releases>
+    <release version="0.9.43" date="2026-11-30">
+      <description>
+        <p>File dialogs close when the calling app disconnects. Updates keep
+        your file chooser choice and Wayfinder asks before turning on daily
+        update checks. Wayfinder follows desktop appearance and text size
+        settings. Undo restores files from Trash when the desktop uses a
+        custom data directory.</p>
+      </description>
+    </release>
     <release version="0.9.42" date="2026-11-28">
       <description>
         <p>Release-audit fixes: the file dialog never hands a program a file you

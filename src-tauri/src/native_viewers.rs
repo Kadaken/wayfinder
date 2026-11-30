@@ -69,14 +69,7 @@ pub fn is_swf_path(path: &str) -> bool {
 }
 
 pub fn tool_in_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths).any(|dir| {
-                let p = dir.join(name);
-                p.is_file()
-            })
-        })
-        .unwrap_or(false)
+    crate::system_tools::available(name)
 }
 
 /// The sentence the pane shows when a tool a kind of preview needs is absent.
@@ -166,7 +159,7 @@ fn offline_prefix() -> Option<&'static [&'static str]> {
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     const PREFIX: &[&str] = &["unshare", "--user", "--map-current-user", "--net", "--"];
     let ok = *OK.get_or_init(|| {
-        Command::new(PREFIX[0])
+        crate::system_tools::command(PREFIX[0])
             .args(&PREFIX[1..])
             .arg("true")
             .stdin(Stdio::null())
@@ -182,11 +175,11 @@ fn offline_prefix() -> Option<&'static [&'static str]> {
 fn offline_command(program: &str) -> Command {
     match offline_prefix() {
         Some(prefix) => {
-            let mut cmd = Command::new(prefix[0]);
+            let mut cmd = crate::system_tools::command(prefix[0]);
             cmd.args(&prefix[1..]).arg(program);
             cmd
         }
-        None => Command::new(program),
+        None => crate::system_tools::command(program),
     }
 }
 
@@ -270,7 +263,7 @@ pub fn video_play_copy(source: &Path, cancel: &AtomicBool) -> Result<PathBuf, St
     let log = dir.join(format!("{key:016x}.log"));
     let _ = std::fs::remove_file(&part);
     let errfile = std::fs::File::create(&log).map_err(|e| e.to_string())?;
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::system_tools::command("ffmpeg");
     cmd.args(["-nostdin", "-v", "error", "-y", "-i"])
         .arg(source)
         .args(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"])
@@ -337,7 +330,7 @@ fn prune_cache_dir(dir: &Path, keep: &Path, ext: &str, cap: u64) {
 }
 
 pub fn pdf_page_count(pdf: &Path) -> Result<u32, String> {
-    let out = Command::new("pdfinfo")
+    let out = crate::system_tools::command("pdfinfo")
         .arg(pdf)
         .stdin(Stdio::null())
         .output()
@@ -368,7 +361,7 @@ fn render_pdf_page_in(dir: &Path, pdf: &Path, page: u32, width: i32, cancel: &At
         return Ok(cached);
     }
     let prefix = dir.join(format!("{key:016x}.part"));
-    let mut cmd = Command::new("pdftoppm");
+    let mut cmd = crate::system_tools::command("pdftoppm");
     cmd.args(["-png", "-singlefile", "-f"])
         .arg(page.to_string())
         .arg("-l")
@@ -442,7 +435,7 @@ pub fn bmp_header_is_unsafe(head: &[u8]) -> bool {
 
 /// Seconds of video, from ffprobe.
 pub fn video_duration_secs(path: &str) -> Option<f64> {
-    let out = Command::new("ffprobe")
+    let out = crate::system_tools::command("ffprobe")
         .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"])
         .arg(path)
         .stdin(Stdio::null())
@@ -533,7 +526,7 @@ fn lzma_head(data: &[u8]) -> Result<Vec<u8>, String> {
     let mut lzma = data[12..17].to_vec();
     lzma.extend_from_slice(&[0xFF; 8]);
     lzma.extend_from_slice(&data[17..]);
-    let mut child = Command::new("xz")
+    let mut child = crate::system_tools::command("xz")
         .args(["--format=lzma", "-dc"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -574,7 +567,7 @@ pub fn image_failure_hint() -> String {
 
 /// Whether Ruffle is installed as a Flatpak (user or system).
 pub fn ruffle_installed() -> bool {
-    Command::new("flatpak")
+    crate::system_tools::command("flatpak")
         .args(["info", "rs.ruffle.Ruffle"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -604,28 +597,57 @@ pub fn is_archive_path(path: &str) -> bool {
     ARCHIVE_EXT.contains(&ext_of(path).as_str())
 }
 
-/// Runs `cmd` under `timeout` so it cannot hang the pane, and returns its
-/// standard output with at most `max_lines` lines.
+/// Read a bounded listing from a child with a deadline. Stop the child
+/// as soon as it has produced more than the preview can show.
 fn capture_limited(program: &str, args: &[&str], secs: u32, max_lines: usize) -> Result<String, String> {
-    let out = Command::new("timeout")
+    use std::os::unix::process::CommandExt as _;
+
+    const MAX_LISTING_BYTES: usize = 256 * 1024;
+    let mut child = crate::system_tools::command("timeout")
         .args(["-k", "2", &secs.to_string(), program])
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .process_group(0)
+        .spawn()
         .map_err(|e| format!("could not start {program}: {e}"))?;
-    if out.status.code() == Some(124) {
+    let mut output = child.stdout.take().expect("piped stdout");
+    let mut bytes = Vec::new();
+    let read = (|| -> std::io::Result<bool> {
+        let mut buffer = [0u8; 8192];
+        let mut lines = 0;
+        loop {
+            let count = output.read(&mut buffer)?;
+            if count == 0 {
+                return Ok(false);
+            }
+            for &byte in &buffer[..count] {
+                if bytes.len() == MAX_LISTING_BYTES || lines == max_lines {
+                    return Ok(true);
+                }
+                bytes.push(byte);
+                lines += usize::from(byte == b'\n');
+            }
+        }
+    })();
+    if !matches!(read, Ok(false)) {
+        // SAFETY: the still-unreaped child owns the group we created above,
+        // including the listing tool started by timeout.
+        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL); }
+    }
+    drop(output);
+    let status = child.wait().map_err(|e| format!("could not wait for {program}: {e}"))?;
+    let truncated = read.map_err(|e| format!("could not read the output from {program}: {e}"))?;
+    if status.code() == Some(124) {
         return Err(format!("{program} took longer than {secs} seconds"));
     }
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    if !out.status.success() && text.trim().is_empty() {
+    let text = String::from_utf8_lossy(&bytes);
+    if !truncated && !status.success() && text.trim().is_empty() {
         return Err(format!("{program} could not read this file"));
     }
-    let mut lines: Vec<&str> = text.lines().collect();
-    let more = lines.len() > max_lines;
-    lines.truncate(max_lines);
-    let mut shown = lines.join("\n");
-    if more {
+    let mut shown = text.lines().collect::<Vec<_>>().join("\n");
+    if truncated {
         shown.push_str("\n... (listing truncated)");
     }
     Ok(shown)
@@ -1105,6 +1127,38 @@ mod tests {
     /// D-396 (S6): the document converters run with no network where the
     /// machine allows it. Checks the wrapper itself has no route out: inside
     /// it, only the loopback device exists.
+    #[test]
+    fn private_tool_path_fixture() {
+        if std::env::var_os("WF_TEST_TOOL_PATH").is_some() {
+            let result = file_description("/nonexistent-wayfinder-fixture");
+            assert!(!result.contains("fake helper was used"), "internal tools must ignore writable PATH entries");
+        }
+    }
+
+    #[test]
+    fn audit_mutation_0943_internal_listing_tool_uses_the_system_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let fake = std::env::temp_dir().join(format!("wf-helper-path-{}", std::process::id()));
+        std::fs::create_dir_all(&fake).unwrap();
+        let helper = fake.join("file");
+        std::fs::write(&helper, "#!/bin/sh\nprintf 'fake helper was used\\n'\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["private_tool_path_fixture", "--nocapture"])
+            .env("WF_TEST_TOOL_PATH", "1")
+            .env("PATH", format!("{}:/usr/bin:/bin", fake.display()))
+            .output().unwrap();
+        std::fs::remove_dir_all(fake).unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn audit_mutation_0943_archive_listing_bounds_even_a_single_long_line() {
+        let printed = capture_limited("printf", &["%01000000d", "0"], 5, 3).unwrap();
+        assert!(printed.len() < 300_000, "listing consumed {} bytes from a single line", printed.len());
+        assert!(printed.ends_with("... (listing truncated)"));
+    }
+
     #[test]
     fn converters_run_without_network_d396() {
         let Some(_) = offline_prefix() else {

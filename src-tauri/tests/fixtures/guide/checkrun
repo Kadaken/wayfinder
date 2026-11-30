@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Local fixture for the Guide attached-card contract. Used only by tests."""
+from checkrun_core import format_error, serve_attached, way_back_error
+import os
+import sys
+
+if len(sys.argv) != 3 or sys.argv[2] != "--attached":
+    raise SystemExit("usage: checkrun CHECKLIST --attached")
+problem = way_back_error(sys.argv[1]) or format_error(sys.argv[1])
+if problem:
+    print(problem, file=sys.stderr)
+    raise SystemExit(2)
+code, message = serve_attached(
+    os.environ.get("WF_GUIDE_DESCRIPTOR", ""),
+    sys.argv[1],
+    wait_app=float(os.environ.get("CHECKRUN_WAIT_APP", "20")),
+    handoff=False,
+)
+if code:
+    print(f"checkrun: {message}", file=sys.stderr)
+raise SystemExit(code)

@@ -57,6 +57,37 @@ pub fn report_dir() -> Option<PathBuf> {
     Some(base.join("wayfinder"))
 }
 
+const MAX_REPORT_BYTES: usize = 128 * 1024;
+const MAX_REPORT_TOTAL: u64 = 512 * 1024;
+const MAX_REPORTS: usize = 12;
+
+fn prune_reports(dir: &std::path::Path, newest: &std::path::Path) -> std::io::Result<()> {
+    let mut reports: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_str()?.strip_prefix("crash-wayfinder")?;
+            let timestamp = name.strip_prefix("-portal").unwrap_or(name)
+                .strip_prefix('-')?.strip_suffix(".log")?.parse::<u64>().ok()?;
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            meta.is_file().then_some((path, timestamp, meta.len()))
+        })
+        .collect();
+    reports.sort_unstable_by_key(|(path, stamp, _)| std::cmp::Reverse((path == newest, *stamp)));
+    let mut kept = 0;
+    let mut bytes = 0u64;
+    for (path, _, len) in reports {
+        if kept < MAX_REPORTS && bytes.saturating_add(len) <= MAX_REPORT_TOTAL {
+            kept += 1;
+            bytes += len;
+        } else {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Installs the panic hook. `program` names which binary crashed, so a report
 /// from the file dialog is not mistaken for one from the file manager.
 pub fn install(program: &'static str) {
@@ -91,14 +122,20 @@ pub fn install(program: &'static str) {
         // Writing the file is best effort. A crash must still be reported on
         // standard error even when the disk is full or the home is read-only.
         let written = report_dir().and_then(|dir| {
-            std::fs::create_dir_all(&dir).ok()?;
+            crate::private_fs::directory(&dir).ok()?;
+            let lock = crate::private_fs::file(&dir.join("crash.lock")).ok()?;
+            lock.lock().ok()?;
             let path = dir.join(format!("crash-{program}-{seconds}.log"));
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .ok()?;
-            file.write_all(report.as_bytes()).ok()?;
+            let mut file = crate::private_fs::file(&path).ok()?;
+            file.set_len(0).ok()?;
+            let mut end = report.len().min(MAX_REPORT_BYTES);
+            while !report.is_char_boundary(end) {
+                end -= 1;
+            }
+            file.write_all(&report.as_bytes()[..end]).ok()?;
+            if let Err(error) = prune_reports(&dir, &path) {
+                eprintln!("Wayfinder could not prune old crash reports: {error}");
+            }
             Some(path)
         });
 
@@ -107,8 +144,7 @@ pub fn install(program: &'static str) {
         eprintln!("  in {place} (version {})", env!("CARGO_PKG_VERSION"));
         match written {
             Some(path) => eprintln!(
-                "A full report is in {}. Attach it to a bug report at\n\
-                 https://github.com/Kadaken/wayfinder/issues",
+                "A full report is in {}.",
                 path.display()
             ),
             None => eprintln!(
@@ -116,8 +152,71 @@ pub fn install(program: &'static str) {
             ),
         }
 
+        eprintln!("Report this fault at https://github.com/Kadaken/wayfinder/issues");
+
         // Still do whatever Rust would have done, so nothing that depends on
         // the standard message changes behaviour.
         previous(info);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_mutation_0943_crash_reports_stay_private_and_bounded() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("wf-crash-retention-{}", std::process::id()));
+        let files = root.join("wayfinder");
+        std::fs::create_dir_all(&files).unwrap();
+        for stamp in 1..=20 {
+            std::fs::write(files.join(format!("crash-wayfinder-{stamp}.log")), vec![b'x'; 100_000]).unwrap();
+        }
+        let related = files.join("unrelated.txt");
+        std::fs::write(&related, b"keep").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "crash::tests::crash_link_fixture"])
+            .env("XDG_STATE_HOME", &root)
+            .env("WF_TEST_CRASH_LINK", "retention")
+            .output().unwrap();
+        let reports: Vec<_> = std::fs::read_dir(&files).unwrap().filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".log")).collect();
+        let count = reports.len();
+        let total: u64 = reports.iter().map(|file| file.metadata().unwrap().len()).sum();
+        let newest = reports.iter().max_by_key(|e| e.file_name().len()).unwrap();
+        let newest_mode = newest.metadata().unwrap().permissions().mode() & 0o777;
+        let kept_related = related.exists();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(!output.status.success());
+        assert!(count <= 12 && total <= 512 * 1024, "kept {count} reports using {total} bytes");
+        assert_eq!(newest_mode, 0o600);
+        assert!(kept_related);
+    }
+
+    #[test]
+    fn crash_link_fixture() {
+        if let Some(mode) = std::env::var_os("WF_TEST_CRASH_LINK") {
+            install(if mode == "retention" { "wayfinder" } else { "test-crash-link" });
+            panic!("synthetic crash");
+        }
+    }
+
+    #[test]
+    fn audit_mutation_0943_unwritable_crash_report_keeps_issue_link() {
+        let path = std::env::temp_dir().join(format!("wf-crash-blocked-{}", std::process::id()));
+        std::fs::write(&path, b"this path is a file").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "crash::tests::crash_link_fixture", "--nocapture"])
+            .env("XDG_STATE_HOME", &path)
+            .env("WF_TEST_CRASH_LINK", "1")
+            .output()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("The report could not be saved"));
+        assert!(stderr.contains("https://github.com/Kadaken/wayfinder/issues"),
+            "the stderr-only crash report must say where to send it");
+    }
 }

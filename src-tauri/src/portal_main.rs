@@ -8,6 +8,7 @@
 //! a display -- see `portal_service.rs` for all service logic.
 
 mod crash;
+mod private_fs;
 mod portal_service;
 
 use portal_service::{PortalService, ProcessChooser, BUS_NAME, OBJECT_PATH};
