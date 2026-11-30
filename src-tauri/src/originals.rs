@@ -56,6 +56,18 @@ pub fn parse_originals_tsv(text: &str) -> Vec<ListedRow> {
     rows
 }
 
+const MAX_LIST_BYTES: u64 = 1024 * 1024;
+const MAX_LIST_ROWS: usize = 16_384;
+const MAX_RESIDENT_LISTS: usize = 8;
+const MAX_HASH_CACHE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_HASH_CACHE_ENTRIES: usize = 16_384;
+
+fn read_bounded(path: &Path, max: u64) -> Option<String> {
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(max + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= max).then_some(text)
+}
+
 type ListCache = HashMap<PathBuf, (SystemTime, Arc<HashMap<String, ListedRow>>)>;
 // D-435: name the process-wide index slot type so clippy can read its shape.
 type IndexSlot = Mutex<Option<Arc<HashMap<String, String>>>>;
@@ -76,13 +88,21 @@ fn load_list(path: &Path) -> Option<Arc<HashMap<String, ListedRow>>> {
             }
         }
     }
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = read_bounded(path, MAX_LIST_BYTES)?;
     let map: HashMap<String, ListedRow> = parse_originals_tsv(&text)
         .into_iter()
+        .take(MAX_LIST_ROWS)
         .map(|row| (row.duplicate.clone(), row))
         .collect();
     let map = Arc::new(map);
     if let Ok(mut cache) = list_cache().lock() {
+        if cache.len() >= MAX_RESIDENT_LISTS && !cache.contains_key(path) {
+            let oldest = cache.iter().min_by_key(|(_, (mtime, _))| *mtime)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                cache.remove(&oldest);
+            }
+        }
         cache.insert(path.to_path_buf(), (mtime, map.clone()));
     }
     Some(map)
@@ -312,6 +332,9 @@ pub fn parse_cache(text: &str) -> HashCache {
     let mut out = HashCache::new();
     for line in text.lines() {
         let c: Vec<&str> = line.split('\t').collect();
+        if out.len() == MAX_HASH_CACHE_ENTRIES {
+            break;
+        }
         if c.len() == 4 {
             if let (Ok(size), Ok(mtime)) = (c[1].parse(), c[2].parse()) {
                 out.insert(c[0].to_string(), (size, mtime, c[3].to_string()));
@@ -351,21 +374,30 @@ pub fn build_index(
 ) -> HashMap<String, String> {
     let files = walk_roots(roots, skip, trash, &mut |_| {}, should_stop);
     let old = cache_file
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| read_bounded(p, MAX_HASH_CACHE_BYTES))
         .map(|t| parse_cache(&t))
         .unwrap_or_default();
     let mut fresh = HashCache::new();
+    let mut remaining = MAX_HASH_CACHE_BYTES as usize;
+    let mut remember = |f: &FileRec, hash: &str| {
+        // Two 64-bit decimal fields, separators and newline.
+        let bytes = f.path.len() + hash.len() + 44;
+        if fresh.len() < MAX_HASH_CACHE_ENTRIES && bytes <= remaining {
+            remaining -= bytes;
+            fresh.insert(f.path.clone(), (f.size, f.mtime, hash.to_owned()));
+        }
+    };
     let result = find_duplicates(
         &files,
         &mut |f| {
             if let Some((size, mtime, hash)) = old.get(&f.path) {
                 if *size == f.size && *mtime == f.mtime {
-                    fresh.insert(f.path.clone(), (*size, *mtime, hash.clone()));
+                    remember(f, hash);
                     return Some(hash.clone());
                 }
             }
             let hash = hash_file(Path::new(&f.path))?;
-            fresh.insert(f.path.clone(), (f.size, f.mtime, hash.clone()));
+            remember(f, &hash);
             // Be gentle with the drive: a short pause after each real read.
             std::thread::sleep(std::time::Duration::from_millis(2));
             Some(hash)
@@ -487,6 +519,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn audit_mutation_0943_originals_caches_discard_excess_entries() {
+        let many = (0..17_000).map(|index| format!("/entry-{index}\t1\t1\thash\n")).collect::<String>();
+        assert!(parse_cache(&many).len() < 17_000, "optional hash cache needs an entry budget");
+
+        let dir = std::env::temp_dir().join(format!("wf-originals-budget-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("original");
+        std::fs::write(&original, b"original").unwrap();
+        for index in 0..12 {
+            let list = dir.join(index.to_string());
+            std::fs::write(&list, format!("/copy\t{}\ttest\n", original.display())).unwrap();
+            assert!(load_list(&list).unwrap().contains_key("/copy"));
+        }
+        let count = list_cache().lock().unwrap().keys().filter(|path| path.starts_with(&dir)).count();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(count <= 8, "hand list cache kept {count} lists");
     }
 
     #[test]

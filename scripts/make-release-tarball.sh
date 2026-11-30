@@ -23,50 +23,38 @@ version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/src-tauri/Cargo.toml" | h
 [ -n "$version" ] || { echo "cannot read the version out of src-tauri/Cargo.toml" >&2; exit 1; }
 arch="$(uname -m)"
 
+# The archive identifies the exact clean source used to build both binaries.
+build_commit="$(git -C "$root" rev-parse HEAD)"
+if [[ -n "$(git -C "$root" status --porcelain)" ]]; then
+  echo "the packaging tree has uncommitted changes; commit them before building" >&2
+  exit 1
+fi
+
 # D-435: a release is blocked unless the shipped programs are clean under
 # warnings-denied clippy. Test code is not shipped and is not gated here.
 clippy_target="${CARGO_TARGET_DIR:-$root/src-tauri/target}"
 systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 \
   env CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$clippy_target" \
-  cargo clippy --bins --locked --manifest-path "$root/src-tauri/Cargo.toml" -- -D warnings
+  cargo clippy --release --bins --all-features --locked --manifest-path "$root/src-tauri/Cargo.toml" -- -D warnings
 
 # Same shape as the 0.9.1-0.9.3 releases, so the URL pattern never changes.
 name="wayfinder-$version-$arch-linux"
 
-bin="$root/src-tauri/target/release"
+export CARGO_ENCODED_RUSTFLAGS="$(bash "$root/scripts/release-rustflags.sh")"
+systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 \
+  env CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$clippy_target" \
+  cargo build --release --bins --locked --manifest-path "$root/src-tauri/Cargo.toml"
+if [[ "$(git -C "$root" rev-parse HEAD)" != "$build_commit" || -n "$(git -C "$root" status --porcelain)" ]]; then
+  echo "the checked-out source changed during the release build" >&2
+  exit 1
+fi
+bin="$clippy_target/release"
 for b in wayfinder-native wayfinder-portal; do
   [ -x "$bin/$b" ] || { echo "no release binary at $bin/$b -- run cargo build --release --bins" >&2; exit 1; }
 done
 
-# A binary that names the machine it was built on must never leave here. The
-# remap flags are applied at build time (scripts/release-rustflags.sh); this is
-# the check that they actually were.
-leaked=0
-for b in wayfinder-native wayfinder-portal; do
-  for probe in "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}" "$HOME" "$root"; do
-    n="$(strings -a "$bin/$b" | grep -c -F -- "$probe" || true)"
-    [ "$n" = 0 ] && continue
-    echo "$b carries the build path '$probe' $n times" >&2
-    leaked=1
-  done
-done
-if [ "$leaked" = 1 ]; then
-  cat >&2 <<'MSG'
-refusing to package: rebuild with the remap flags first --
-  cd src-tauri
-  CARGO_ENCODED_RUSTFLAGS="$(../scripts/release-rustflags.sh)" cargo build --release --bins
-MSG
-  exit 1
-fi
-
-# A build from a dirty tree would ship something no commit describes.
-if [ -z "${WAYFINDER_RELEASE_ALLOW_DIRTY:-}" ] && ! git -C "$root" diff --quiet HEAD -- src-tauri/src packaging scripts static; then
-  echo "the tree has uncommitted changes under src-tauri/src, packaging, scripts or static;" >&2
-  echo "commit them first, or set WAYFINDER_RELEASE_ALLOW_DIRTY=1 to override" >&2
-  exit 1
-fi
-
-stage="$(mktemp -d)"
+mkdir -p "$root/dist"
+stage="$(mktemp -d "$root/dist/package.XXXXXX")"
 trap 'rm -rf -- "${stage:?}"' EXIT
 top="$stage/$name"
 mkdir -p "$top/packaging" "$top/scripts" "$top/src-tauri/target/release" "$top/src-tauri/icons"
@@ -78,6 +66,7 @@ for icon in 32x32.png 64x64.png 128x128.png '128x128@2x.png' icon.png icon.svg; 
   cp -p "$root/src-tauri/icons/$icon" "$top/src-tauri/icons/"
 done
 cp -p "$root/src-tauri/com.kadaken.wayfinder.metainfo.xml" "$top/src-tauri/"
+python3 "$root/scripts/third-party-notices.py" --stage "$top/third-party-licenses" --target "$arch-unknown-linux-gnu"
 cp -p "$root/README.md" "$root/LICENSE" "$root/CHANGELOG.md" "$root/THIRD-PARTY-NOTICES.md" \
    "$root/SECURITY.md" "$root/CONTRIBUTING.md" "$top/"
 chmod 0755 "$top/packaging/install.sh" "$top/packaging/dependencies.sh" \
@@ -109,11 +98,23 @@ Something is wrong with it, or you want to help: CONTRIBUTING.md.
 Something is a security problem: SECURITY.md -- not a public issue, please.
 TXT
 
+printf 'build_commit=%s\nclean_tree_files=0\n' "$build_commit" > "$top/RELEASE-PROVENANCE"
+
+# Supply any additional private identifiers in a file outside the stage.
+probes="$stage/privacy-probes"
+( umask 077
+  printf '%s\n' "${CARGO_HOME:-$HOME/.cargo}" "${RUSTUP_HOME:-$HOME/.rustup}" "$HOME" "$root" > "$probes"
+  if [[ -n "${WAYFINDER_PRIVACY_PROBES:-}" ]]; then
+    cat "$WAYFINDER_PRIVACY_PROBES" >> "$probes"
+  fi
+)
+python3 "$root/scripts/check-release-privacy.py" "$top" "$probes"
+
 mkdir -p "$out"
 tarball="$out/$name.tar.gz"
 rm -f "$tarball"
 tar --sort=name --owner=0 --group=0 --numeric-owner \
-    --mtime="@$(git -C "$root" log -1 --format=%ct)" \
+    --mtime="@$(git -C "$root" log -1 --format=%ct "$build_commit")" \
     -czf "$tarball" -C "$stage" "$name"
 
 ( cd "$out" && sha256sum "$name.tar.gz" > SHA256SUMS.txt )

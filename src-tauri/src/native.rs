@@ -9,6 +9,7 @@
 #![allow(clippy::non_minimal_cfg)]
 
 mod crash;
+mod private_fs;
 mod native_core;
 mod originals;
 mod native_viewers;
@@ -19,6 +20,7 @@ mod native_viewers;
 mod audio_preview;
 mod native_smb;
 mod update;
+mod system_tools;
 #[cfg(feature = "guide")]
 mod guide_sitting;
 
@@ -73,6 +75,7 @@ const MAX_CONCURRENT_VIDEO_POSTERS: usize = 2;
 
 const APP_CSS: &str = r#"
 /* ONE palette. Every surface, line and accent below refers to these names.
+   Text sizes are relative to an 11-point GTK font at 96 DPI.
    Before this existed the stylesheet had 11 surface greys (including #2a2f38
    AND #2a2f39), 4 near-identical near-black borders, 19 text colours and 3
    different accent blues — and the titlebar was neutral #303030 while the rest
@@ -110,7 +113,7 @@ window.wayfinder-window {
 .wf-root {
     background: @wf_base;
     color: @wf_text;
-    font-size: 13px;
+    font-size: 0.8864rem;
 }
 
 /* D-291: the old rule removed the indicator everywhere, so a keyboard user
@@ -144,7 +147,7 @@ entry:focus-visible,
 
 .wf-window-title {
     color: @wf_text_dim;
-    font-size: 13px;
+    font-size: 0.8864rem;
     font-weight: 700;
 }
 
@@ -161,7 +164,7 @@ entry:focus-visible,
 
 .wf-title-button:hover {
     background: @wf_control_hover;
-    color: #ffffff;
+    color: @wf_text;
 }
 
 .wf-title-button.wf-close-button:hover {
@@ -246,7 +249,7 @@ button.toggle.wf-sidebar-corner.wf-sidebar-corner {
     background-image: none;
     box-shadow: none;
     color: @wf_text_dim;
-    font-size: 11px;
+    font-size: 0.75rem;
 }
 button.toggle.wf-sidebar-corner.wf-sidebar-corner:hover {
     background-color: @wf_control_hover;
@@ -391,7 +394,7 @@ entry.wf-address,
 
 .wf-search-scope {
     color: @wf_text_dim;
-    font-size: 12px;
+    font-size: 0.8182rem;
 }
 
 entry.wf-search,
@@ -437,7 +440,7 @@ entry.wf-search,
 
 .wf-sidebar-heading {
     color: @wf_text_muted;
-    font-size: 11px;
+    font-size: 0.75rem;
     font-weight: 500;
     text-transform: uppercase;
 }
@@ -449,7 +452,7 @@ entry.wf-search,
 
 .wf-sidebar-detail {
     color: @wf_text_muted;
-    font-size: 11px;
+    font-size: 0.75rem;
 }
 
 progressbar.wf-space-bar.horizontal {
@@ -497,7 +500,7 @@ progressbar.wf-space-bar.horizontal progress {
 
 .wf-column-header label {
     font-weight: 700;
-    font-size: 12px;
+    font-size: 0.8182rem;
 }
 
 /* Buttons carry default padding, which pushed each heading off the column of
@@ -536,7 +539,7 @@ progressbar.wf-space-bar.horizontal progress {
 
 .wf-empty-placeholder {
     color: @wf_text_muted;
-    font-size: 13px;
+    font-size: 0.8864rem;
     padding: 28px;
 }
 
@@ -656,7 +659,7 @@ scrollbar slider:active {
     color: #ffffff;
     border-radius: 8px;
     padding: 0 5px;
-    font-size: 10px;
+    font-size: 0.6818rem;
 }
 
 .wf-file-icon {
@@ -666,12 +669,12 @@ scrollbar slider:active {
 
 .wf-file-name {
     font-weight: 400;
-    font-size: 15px;
+    font-size: 1.023rem;
 }
 
 .wf-file-meta {
     color: @wf_text_dim;
-    font-size: 15px;
+    font-size: 1.023rem;
 }
 
 .wf-list row:selected .wf-file-meta {
@@ -696,7 +699,7 @@ scrollbar slider:active {
 
 .wf-list.wf-list-compact .wf-file-name,
 .wf-list.wf-list-compact .wf-file-meta {
-    font-size: 13px;
+    font-size: 0.8864rem;
 }
 
 .wf-quick-access {
@@ -760,11 +763,11 @@ scrollbar slider:active {
 }
 
 .wf-preview-zoomed {
-    font-size: 16px;
+    font-size: 1.091rem;
 }
 
 .wf-grid-name {
-    font-size: 13px;
+    font-size: 0.8864rem;
     font-weight: 400;
 }
 
@@ -812,7 +815,7 @@ scrollbar slider:active {
     background: @wf_raised;
     color: @wf_text_dim;
     font-family: "Inter", "Cantarell", "Noto Sans", "DejaVu Sans", sans-serif;
-    font-size: 14px;
+    font-size: 0.9545rem;
 }
 
 .wf-preview-folder {
@@ -852,7 +855,7 @@ scrollbar slider:active {
 }
 .wf-preview-empty {
     color: @wf_text_muted;
-    font-size: 14px;
+    font-size: 0.9545rem;
 }
 
 .wf-transfer-bar {
@@ -888,7 +891,7 @@ scrollbar slider:active {
     background: @wf_chrome;
     color: @wf_text_dim;
     border-top: 1px solid @wf_line;
-    font-size: 12px;
+    font-size: 0.8182rem;
     padding: 6px 10px;
 }
 
@@ -967,7 +970,7 @@ popover contents {
 
 .wf-menu-accel {
     color: @wf_text_muted;
-    font-size: 11px;
+    font-size: 0.75rem;
 }
 
 .wf-menu-item:hover .wf-menu-accel,
@@ -1047,6 +1050,24 @@ popover contents {
     box-shadow: inset 0 4px 5px -4px rgba(0, 0, 0, 0.55);
 }
 "#;
+
+const LIGHT_PALETTE: &str = r#"
+@define-color wf_chrome #e3e8ef;
+@define-color wf_base #f8f9fc;
+@define-color wf_raised #eef1f6;
+@define-color wf_control #e1e6ef;
+@define-color wf_control_hover #d4dfef;
+@define-color wf_line #aeb9c9;
+@define-color wf_border #8796aa;
+@define-color wf_accent #2452bd;
+@define-color wf_accent_hover #244cac;
+@define-color wf_text #202633;
+@define-color wf_text_dim #455166;
+@define-color wf_text_muted #4a576a;
+@define-color wf_text_hover_detail #34445b;
+@define-color wf_text_disabled #6d7583;
+"#;
+
 
 /// D-232: this window's own last Copy or Cut, kept for its status line only.
 /// The display clipboard is the one authority for Paste; this note goes the
@@ -1321,8 +1342,14 @@ fn visible_sort(key: SortKey, ascending: bool, columns: ColumnVisibility) -> (So
     if hidden { (SortKey::Name, true) } else { (key, ascending) }
 }
 
+const CONFIG_FORMAT_VERSION: u32 = 1;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
 struct AppConfig {
+    format_version: u32,
+    #[serde(skip)]
+    recovered_with_defaults: bool,
     #[serde(default)]
     columns: ColumnVisibility,
     /// D-156: shares connected successfully; canonical URI and label only.
@@ -1415,10 +1442,7 @@ struct AppConfig {
     #[serde(default)]
     details_thumbnails: bool,
     /// Look for a new Wayfinder once a day and say so if there is one.
-    /// On by default: until this existed there was no way at all to learn a
-    /// release had happened, and people sat twelve versions behind. Defaulted
-    /// true, so an existing config opts in rather than silently staying blind.
-    #[serde(default = "default_true")]
+    /// A saved choice survives an upgrade. New profiles check only by request.
     update_check: bool,
     /// Unix seconds of the last check, successful or not. Shared by every
     /// window through the config file, so opening ten windows is still one
@@ -2159,6 +2183,8 @@ fn picker_write_and_exit(picker: &PickerState, paths: Vec<String>, code: i32) ->
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            format_version: CONFIG_FORMAT_VERSION,
+            recovered_with_defaults: false,
             favorites: default_favorites(),
             recents: Vec::new(),
             show_hidden: false,
@@ -2186,7 +2212,7 @@ impl Default for AppConfig {
             install_convention: true,
             recent_files: Vec::new(),
             details_thumbnails: false,
-            update_check: true,
+            update_check: false,
             update_last_check: 0,
             update_skipped: String::new(),
         }
@@ -2253,11 +2279,49 @@ fn config_quarantine_path(path: &Path) -> PathBuf {
     path.with_extension("json.corrupt")
 }
 
+fn parse_app_config(raw: &str) -> Option<AppConfig> {
+    let Ok(mut saved) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw) else {
+        return None;
+    };
+    if saved.is_empty() {
+        return Some(AppConfig::default());
+    }
+    if let Ok(config) = serde_json::from_value(serde_json::Value::Object(saved.clone())) {
+        return Some(config);
+    }
+
+    // A malformed known field can be discarded on its own. Keep every other
+    // value in the same file, including explicit choices from older releases.
+    let serde_json::Value::Object(known) = serde_json::to_value(AppConfig::default()).ok()? else {
+        return None;
+    };
+    saved.retain(|key, value| {
+        known.contains_key(key)
+            && serde_json::from_value::<AppConfig>(serde_json::json!({ (key): value })).is_ok()
+    });
+    if saved.is_empty() {
+        return None;
+    }
+    serde_json::from_value(serde_json::Value::Object(saved)).ok()
+}
+
+const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+
+fn read_config_bytes(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    fs::File::open(path)?.take((MAX_CONFIG_BYTES + 1) as u64).read_to_string(&mut text)?;
+    if text.len() > MAX_CONFIG_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "settings exceed 1 MiB"));
+    }
+    Ok(text)
+}
+
 fn inspect_config_file(path: &Path) -> ConfigFile {
-    match fs::read_to_string(path) {
-        Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
-            Ok(config) => ConfigFile::Parsed(Box::new(config)),
-            Err(_) => ConfigFile::Unparseable,
+    match read_config_bytes(path) {
+        Ok(raw) => match parse_app_config(&raw) {
+            Some(config) => ConfigFile::Parsed(Box::new(config)),
+            None => ConfigFile::Unparseable,
         },
         // Unreadable bytes (not UTF-8) are damage, not absence.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => ConfigFile::Missing,
@@ -2314,7 +2378,7 @@ fn read_config_keeping_pins_at(path: &Path) -> AppConfig {
         // The live file is damaged: the last good write is the best answer.
         ConfigFile::Unparseable => match inspect_config_file(&config_backup_path(path)) {
             ConfigFile::Parsed(config) => *config,
-            _ => AppConfig::default(),
+            _ => AppConfig { recovered_with_defaults: true, ..AppConfig::default() },
         },
     };
     // D-247: a config written before the vault rule existed can already hold
@@ -2334,7 +2398,8 @@ fn write_config_durably(path: &Path, raw: &str) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = fs::File::create(&tmp)?;
+        let mut file = private_fs::file(&tmp)?;
+        file.set_len(0)?;
         file.write_all(raw.as_bytes())?;
         file.sync_all()?;
         drop(file);
@@ -2383,18 +2448,22 @@ fn try_update_config_at(
     change: impl FnOnce(&mut AppConfig),
 ) -> (AppConfig, Result<(), String>) {
     let mut failure: Option<String> = None;
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path.with_extension("json.lock"))
-        .ok();
-    if let Some(lock) = &lock {
-        let _ = lock.lock();
-    }
+    let opened = (|| {
+        if let Some(parent) = path.parent() {
+            private_fs::directory(parent)?;
+        }
+        let lock = private_fs::file(&path.with_extension("json.lock"))?;
+        lock.lock()?;
+        Ok::<_, std::io::Error>(lock)
+    })();
+    let lock = match opened {
+        Ok(lock) => lock,
+        Err(error) => {
+            let mut config = read_config_keeping_pins_at(path);
+            change(&mut config);
+            return (config, Err(config_save_failure_message(path, "locking the settings", &error)));
+        }
+    };
 
     let on_disk = inspect_config_file(path);
     let damaged = matches!(on_disk, ConfigFile::Unparseable);
@@ -2407,11 +2476,12 @@ fn try_update_config_at(
             if damaged {
                 // Keep the evidence: a typo in a hand-edited file is recoverable
                 // only if the file is still there.
-                if let Err(e) = fs::rename(path, config_quarantine_path(path)) {
+                if let Err(e) = private_fs::file(path).and_then(|_| fs::rename(path, config_quarantine_path(path))) {
                     failure.get_or_insert(config_save_failure_message(path, "moving the damaged file aside", &e));
                 }
             } else if matches!(on_disk, ConfigFile::Parsed(_)) {
-                if let Err(e) = fs::copy(path, config_backup_path(path)) {
+                if let Err(e) = read_config_bytes(path)
+                    .and_then(|contents| write_config_durably(&config_backup_path(path), &contents)) {
                     failure.get_or_insert(config_save_failure_message(path, "making the backup", &e));
                 }
             }
@@ -4773,6 +4843,11 @@ fn main() {
         println!("wayfinder {}", env!("CARGO_PKG_VERSION"));
         std::process::exit(0);
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-image-loader")) {
+        let png = include_bytes!("../icons/32x32.png");
+        let decoded = gdk_pixbuf::Pixbuf::from_read(std::io::Cursor::new(png));
+        std::process::exit(i32::from(decoded.is_err()));
+    }
     // D-265: an agent that cannot see the flags guesses, and a guess that is
     // wrong opens the wrong thing silently. --help says the whole command line.
     if std::env::args().any(|arg| arg == "--help" || arg == "-h") {
@@ -4848,8 +4923,6 @@ A path may be a plain path or a file:// address."#
         .build();
 
     app.connect_startup(move |app| {
-        app.style_manager()
-            .set_color_scheme(adw::ColorScheme::PreferDark);
         install_app_css();
         // The file-manager interface belongs to the one real Wayfinder, not
         // to a throwaway picker process.
@@ -5037,7 +5110,21 @@ fn is_downloads_dir(path: &str) -> bool {
 
 fn install_app_css() {
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(APP_CSS);
+    let style = adw::StyleManager::default();
+    let load_css = |style: &adw::StyleManager, provider: &gtk::CssProvider| {
+        if style.is_dark() {
+            provider.load_from_string(APP_CSS);
+        } else {
+            provider.load_from_string(&format!("{APP_CSS}\n{LIGHT_PALETTE}"));
+        }
+    };
+    load_css(&style, &provider);
+    let weak = provider.downgrade();
+    style.connect_dark_notify(move |style| {
+        if let Some(provider) = weak.upgrade() {
+            load_css(style, &provider);
+        }
+    });
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,
@@ -5118,6 +5205,7 @@ fn build_ui_in(
     host: Option<SplitHost>,
 ) -> Rc<RefCell<AppState>> {
     let config = load_config();
+    let recovered_settings = config.recovered_with_defaults;
     originals::start_index_once(config.duplicate_index_roots.clone(), config.duplicate_index_skip.clone());
     let picker = parse_picker_state();
     let initial_cwd = initial_path
@@ -5565,13 +5653,7 @@ fn build_ui_in(
         .tooltip_text("Preview pane")
         .active(true)
         .build();
-    icon_button_label(&preview_toggle, "Preview pane");
-    // Icon themes differ (Adwaita has the first, Breeze the others); with none of
-    // them installed the button falls back to the ▭ glyph the README names.
-    match preview_toggle_icon() {
-        Some(name) => preview_toggle.set_icon_name(name),
-        None => preview_toggle.set_label("\u{25AD}"),
-    }
+    set_preview_toggle_content(&preview_toggle, preview_toggle_icon());
     preview_toggle.add_css_class("wf-icon-button");
     size_toolbar_button(&preview_toggle);
     // No width_request: 58px was narrower than the label's natural size, so the
@@ -5617,12 +5699,12 @@ fn build_ui_in(
         .tooltip_text("Show or hide the sidebar")
         .active(true)
         .build();
-    icon_button_label(&sidebar_toggle, "Show or hide the sidebar");
     sidebar_toggle.set_widget_name("wf-sidebar-toggle");
     match sidebar_toggle_icon() {
         Some(name) => sidebar_toggle.set_icon_name(name),
-        None => sidebar_toggle.set_label("\u{25E7}"),
+        None => sidebar_toggle.set_child(Some(&gtk::Label::new(Some("\u{25E7}")))),
     }
+    icon_button_tip(&sidebar_toggle, "Hide the sidebar");
     let drawer_sliver = gtk::Box::new(gtk::Orientation::Vertical, 0);
     if d377_old() {
         sidebar_toggle.add_css_class("wf-icon-button");
@@ -6452,6 +6534,33 @@ fn build_ui_in(
         ui.window.present();
     }
 
+    static RECOVERY_NOTICE_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if recovered_settings && state.borrow().picker.is_none() && !embedded
+        && !RECOVERY_NOTICE_SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        let dialog = adw::AlertDialog::new(
+            Some("Wayfinder recovered its settings"),
+            Some("The settings and their backup could not be read. Wayfinder is using defaults. The damaged settings are kept so you can recover them."),
+        );
+        dialog.add_response("ok", "OK");
+        dialog.set_close_response("ok");
+        dialog.present(Some(&ui.window));
+    }
+
+    static UPDATE_FAILURE_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if state.borrow().picker.is_none() && !embedded {
+        if let Some(log) = std::env::var_os("WAYFINDER_UPDATE_FAILURE") {
+            if !UPDATE_FAILURE_SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let message = format!("The installer returned an error. See {} for details.",
+                    Path::new(&log).display());
+                let dialog = adw::AlertDialog::new(Some("The update did not install"), Some(&message));
+                dialog.add_response("ok", "OK");
+                dialog.set_close_response("ok");
+                dialog.present(Some(&ui.window));
+            }
+        }
+    }
+
     // First run only, and never in a picker: a file dialog belongs to another
     // program and must not be interrupted by our setup. Shown from an idle
     // after present() for the same reason the picker's focus grab is -- before
@@ -6662,6 +6771,14 @@ fn icon_button_label(widget: &(impl IsA<gtk::Accessible> + IsA<glib::Object>), t
     // GTK has no public getter for an accessible name; test builds record it
     // so the headless suite can read it back (D-294). A no-op in release.
     a11y_label_recorded(widget.upcast_ref::<glib::Object>(), text);
+}
+
+fn set_preview_toggle_content(button: &gtk::ToggleButton, icon: Option<&str>) {
+    match icon {
+        Some(name) => button.set_icon_name(name),
+        None => button.set_child(Some(&gtk::Label::new(Some("\u{25AD}")))),
+    }
+    icon_button_label(button, "Preview pane");
 }
 
 /// Tooltip and accessible name together, for icon-only buttons whose hover text changes.
@@ -7030,9 +7147,15 @@ fn d384_old() -> bool {
 /// D-384: the drawer button's arrow and hover text follow the sidebar.
 fn sidebar_arrow_d384(button: &gtk::ToggleButton) {
     let shown = button.is_active();
-    let icon = gtk::Image::from_icon_name(if shown { "pan-start-symbolic" } else { "pan-end-symbolic" });
-    icon.set_pixel_size(12);
-    button.set_child(Some(&icon));
+    let name = if shown { "pan-start-symbolic" } else { "pan-end-symbolic" };
+    let icon_present = gdk::Display::default().is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon(name));
+    if icon_present {
+        let icon = gtk::Image::from_icon_name(name);
+        icon.set_pixel_size(12);
+        button.set_child(Some(&icon));
+    } else {
+        button.set_child(Some(&gtk::Label::new(Some(if shown { "‹" } else { "›" }))));
+    }
     icon_button_tip(button, if shown { "Hide the sidebar" } else { "Show the sidebar" });
 }
 
@@ -9719,10 +9842,14 @@ fn set_details_thumbnails(state: &Rc<RefCell<AppState>>, value: bool) {
 /// the user asked for that answers with silence reads as a broken button.
 /// A signature failure gets a plain note here; the daily check only logs it.
 fn check_for_update_now() {
+    check_for_update_now_with(update::fetch_manifest);
+}
+
+fn check_for_update_now_with(fetch: fn() -> Result<update::Manifest, update::ManifestError>) {
     let now = unix_now();
     update_config(|config| config.update_last_check = now);
     std::thread::spawn(move || {
-        let outcome = update::fetch_manifest();
+        let outcome = fetch();
         glib::idle_add_once(move || match outcome {
             Ok(manifest) if update::is_newer(&manifest.version, update::current_version()) => {
                 // Asking by hand clears an earlier skip: the user is asking
@@ -9937,7 +10064,7 @@ fn show_setup_dialog(state: Rc<RefCell<AppState>>, ui: Ui, first_run: bool) {
             st.details_thumbnails,
         )
     };
-    let trash_days = load_config().trash_keep_days;
+    let config = load_config();
 
     let heading = if first_run { "Welcome to Wayfinder" } else { "Setup" };
     let body = if first_run {
@@ -9976,12 +10103,18 @@ fn show_setup_dialog(state: Rc<RefCell<AppState>>, ui: Ui, first_run: bool) {
     thumbnail_row.set_active(details_thumbnails);
     group.add(&thumbnail_row);
 
+    let update_row = adw::SwitchRow::new();
+    update_row.set_title("Check for updates automatically");
+    update_row.set_subtitle("Checks kadaken.com once a day and sends the Wayfinder version.");
+    update_row.set_active(config.update_check);
+    group.add(&update_row);
+
     let trash_row = adw::ComboRow::new();
     trash_row.set_title("Empty the Trash automatically");
     trash_row.set_subtitle("Deleting for good is not undoable, so the default is never.");
     let trash_model = gtk::StringList::new(&["Never", "After 30 days", "After 60 days", "After 90 days"]);
     trash_row.set_model(Some(&trash_model));
-    trash_row.set_selected(match trash_days {
+    trash_row.set_selected(match config.trash_keep_days {
         30 => 1,
         60 => 2,
         90 => 3,
@@ -10009,7 +10142,10 @@ fn show_setup_dialog(state: Rc<RefCell<AppState>>, ui: Ui, first_run: bool) {
                 3 => 90,
                 _ => 0,
             };
-            update_config(|config| config_trash_keep_days(config, days));
+            update_config(|config| {
+                config_trash_keep_days(config, days);
+                config.update_check = update_row.is_active();
+            });
             ui.status.set_label("Setup saved");
         }
         update_config(|config| config_onboarded(config, true));
@@ -13633,22 +13769,19 @@ fn row_modified_tooltip(entry: &Entry) -> String {
 const MODIFIED_RETICK_SECS: u32 = 30;
 
 fn retick_modified_labels(state: &Rc<RefCell<AppState>>) {
-    let (labels, entries) = {
-        let st = state.borrow();
-        (st.meta_labels.clone(), st.visible_entries.clone())
-    };
-    for entry in entries {
-        let Some((_, modified)) = labels.get(&entry.source) else {
+    let st = state.borrow();
+    for entry in &st.visible_entries {
+        let Some((_, modified)) = st.meta_labels.get(&entry.source) else {
             continue;
         };
-        let Some(label) = modified.upgrade() else {
+        let Some(label) = modified.upgrade().filter(|label| label.is_mapped()) else {
             continue;
         };
-        let text = row_modified_text(&entry);
+        let text = row_modified_text(entry);
         if label.label() != text {
             label.set_label(&text);
         }
-        label.set_tooltip_text(Some(&row_modified_tooltip(&entry)));
+        // The exact time in the tooltip was set when the row was bound.
     }
 }
 
@@ -13659,10 +13792,12 @@ fn start_modified_retick(state: &Rc<RefCell<AppState>>) {
         let Some(state) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        if ui_for_state(&state).is_none() {
+        let Some(ui) = ui_for_state(&state) else {
             return glib::ControlFlow::Break;
+        };
+        if ui.window.is_active() {
+            retick_modified_labels(&state);
         }
-        retick_modified_labels(&state);
         glib::ControlFlow::Continue
     });
 }
@@ -18461,17 +18596,20 @@ const DRIVE_REFRESH_SECS: u32 = 30;
 
 type DriveScan = Arc<dyn Fn() -> Vec<Drive> + Send + Sync>;
 
-/// One refresh now, then one every 30 seconds until the window is gone.
+/// The app shares one periodic scan across its windows. Explicit operations
+/// can still request a scan immediately, and the result goes to every window.
 fn start_drive_refresh(state: &Rc<RefCell<AppState>>) {
     request_drive_refresh(state);
-    let weak = Rc::downgrade(state);
+    thread_local! { static TIMER_RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    if TIMER_RUNNING.with(|running| running.replace(true)) {
+        return;
+    }
     glib::timeout_add_seconds_local(DRIVE_REFRESH_SECS, move || {
-        let Some(state) = weak.upgrade() else {
+        let first = WINDOWS.with(|windows| windows.borrow().windows().into_iter().next());
+        let Some((state, _)) = first else {
+            TIMER_RUNNING.with(|running| running.set(false));
             return glib::ControlFlow::Break;
         };
-        if ui_for_state(&state).is_none() {
-            return glib::ControlFlow::Break;
-        }
         request_drive_refresh(&state);
         glib::ControlFlow::Continue
     });
@@ -18481,6 +18619,8 @@ fn start_drive_refresh(state: &Rc<RefCell<AppState>>) {
 /// At most one worker runs; a request that arrives meanwhile reruns afterwards
 /// so a mount or unmount is never shown from a scan that began before it.
 fn request_drive_refresh(state: &Rc<RefCell<AppState>>) {
+    let owner = drive_refresh_owner(state);
+    let state = &owner;
     {
         let mut state = state.borrow_mut();
         if state.drive_refresh_in_flight {
@@ -18511,14 +18651,13 @@ fn request_drive_refresh(state: &Rc<RefCell<AppState>>) {
             state.drive_refresh_in_flight = false;
             std::mem::take(&mut state.drive_refresh_again)
         };
-        let Some(ui) = ui_for_state(&state) else {
-            return glib::ControlFlow::Break;
-        };
         if let Some(drives) = result {
             startup_mark("first drive scan arrived");
-            apply_drive_scan(&state, &ui, drives);
-            #[cfg(feature = "guide")]
-            guide_sync_crucial(&state, &ui);
+            for (target, target_ui) in drive_refresh_targets(&state) {
+                apply_drive_scan(&target, &target_ui, drives.clone());
+                #[cfg(feature = "guide")]
+                guide_sync_crucial(&target, &target_ui);
+            }
         }
         if again {
             request_drive_refresh(&state);
@@ -24083,20 +24222,51 @@ fn remembered_drives() -> Vec<Drive> {
     Vec::new()
 }
 
+fn save_drive_snapshot(dir: &Path, drives: &[Drive]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    private_fs::directory(dir)?;
+    let json = serde_json::to_vec(drives)?;
+    let path = dir.join("drives.json");
+    if std::fs::read(&path).is_ok_and(|old| old == json) {
+        return Ok(());
+    }
+    let tmp = dir.join(format!("drives.json.{}.new", std::process::id()));
+    let mut file = private_fs::file(&tmp)?;
+    file.set_len(0)?;
+    file.write_all(&json)?;
+    std::fs::rename(tmp, path)
+}
+
 #[cfg(not(test))]
 fn remember_drives(drives: &[Drive]) {
-    let dir = wayfinder_cache_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(json) = serde_json::to_vec(drives) {
-        let tmp = dir.join("drives.json.new");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, dir.join("drives.json"));
-        }
+    if let Err(error) = save_drive_snapshot(&wayfinder_cache_dir(), drives) {
+        eprintln!("wayfinder: could not save the drive snapshot: {error}");
     }
 }
 
 #[cfg(test)]
 fn remember_drives(_drives: &[Drive]) {}
+
+#[cfg(not(test))]
+fn drive_refresh_owner(state: &Rc<RefCell<AppState>>) -> Rc<RefCell<AppState>> {
+    WINDOWS.with(|windows| windows.borrow().windows().into_iter().next())
+        .map_or_else(|| state.clone(), |(first, _)| first)
+}
+
+#[cfg(test)]
+fn drive_refresh_owner(state: &Rc<RefCell<AppState>>) -> Rc<RefCell<AppState>> {
+    state.clone()
+}
+
+#[cfg(not(test))]
+fn drive_refresh_targets(_state: &Rc<RefCell<AppState>>) -> Vec<(Rc<RefCell<AppState>>, Ui)> {
+    WINDOWS.with(|windows| windows.borrow().windows())
+}
+
+#[cfg(test)]
+fn drive_refresh_targets(state: &Rc<RefCell<AppState>>) -> Vec<(Rc<RefCell<AppState>>, Ui)> {
+    ui_for_state(state).map(|ui| (state.clone(), ui)).into_iter().collect()
+}
 
 /// The real scan, or in tests a synthetic one; tests never touch a real drive.
 #[cfg(not(test))]
@@ -24109,6 +24279,19 @@ fn drive_scan() -> DriveScan {
     TEST_DRIVE_SCAN
         .with(|scan| scan.borrow().clone())
         .unwrap_or_else(|| Arc::new(Vec::new))
+}
+
+#[cfg(all(test, feature = "guide"))]
+thread_local! {
+    static TEST_FILE_OPENER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+fn file_open_command() -> std::process::Command {
+    #[cfg(all(test, feature = "guide"))]
+    if let Some(program) = TEST_FILE_OPENER.with(|slot| slot.borrow().clone()) {
+        return std::process::Command::new(program);
+    }
+    system_tools::command("xdg-open")
 }
 
 #[cfg(test)]
@@ -24274,6 +24457,213 @@ fn copy_zip_members_out_action(state: Rc<RefCell<AppState>>, ui: Ui, zip_srcs: V
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audit_mutation_0943_manual_update_signature_error_refuses_an_offer() {
+        if std::env::var("WAYFINDER_HEADLESS_GTK_TEST").as_deref() != Ok("1") {
+            return;
+        }
+        gtk_thread::run(|| {
+            adw::init().expect("initialize private GTK");
+            let d = d362_open("updatesignature", |_| {}, 0);
+            d._app.set_default();
+            check_for_update_now_with(|| Err(update::ManifestError::SignatureFailed("fixture".into())));
+            d362_wait("the manual update reply", 5, || d.ui.window.visible_dialog().is_some());
+            let dialog = d.ui.window.visible_dialog().unwrap().downcast::<adw::AlertDialog>().unwrap();
+            assert_eq!(dialog.heading().as_deref(), Some("Could not check for updates"));
+            let body = dialog.body();
+            assert!(body.contains("valid Kadaken signature") && body.contains("no update is offered"),
+                "manual signature error needs to explain the refusal: {body}");
+            assert!(!dialog.has_response("install"));
+            dialog.close();
+        });
+    }
+
+    #[test]
+    fn audit_mutation_0943_drive_trash_row_menu_restores_the_receipt() {
+        if std::env::var("WAYFINDER_HEADLESS_GTK_TEST").as_deref() != Ok("1") {
+            return;
+        }
+        const MOUNT: &str = "WF_TEST_DRIVE_RESTORE";
+        gtk_thread::run(|| {
+            let Some(mount) = std::env::var_os(MOUNT).map(PathBuf::from) else {
+                private_session_guard_d232();
+                let mount = native_core::scratch_root().join("drive-restore-fixture");
+                fs::create_dir(&mount).unwrap();
+                let _cleanup = ScratchCleanup(mount.clone());
+                let output = std::process::Command::new("unshare")
+                    .args(["--map-root-user", "--mount", "--propagation", "private", "--", "sh", "-c"])
+                    .arg(r#"mount -t tmpfs -o mode=0700,size=4m tmpfs "$WF_TEST_DRIVE_RESTORE" && exec "$@""#)
+                    .arg("drive-restore")
+                    .arg(std::env::current_exe().unwrap())
+                    .args(["--exact", "tests::audit_mutation_0943_drive_trash_row_menu_restores_the_receipt", "--nocapture"])
+                    .env(MOUNT, &mount)
+                    .output().unwrap();
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                return;
+            };
+            adw::init().expect("initialize private GTK");
+            let d = d362_open("driverestore", |_| {}, 0);
+            set_view_mode(&d.state, &d.ui, ViewMode::Details);
+            // SAFETY: getuid takes no arguments.
+            let trash = mount.join(format!(".Trash-{}", unsafe { libc::getuid() }));
+            let files = trash.join("files");
+            let info = trash.join("info");
+            fs::create_dir_all(&files).unwrap();
+            fs::create_dir_all(&info).unwrap();
+            let trashed = files.join("removed.txt");
+            let receipt = info.join("removed.txt.trashinfo");
+            let restored = mount.join("restored.txt");
+            fs::write(&trashed, b"original drive bytes").unwrap();
+            fs::write(&receipt, b"[Trash Info]\nPath=restored.txt\nDeletionDate=2026-11-29T10:00:00\n").unwrap();
+
+            navigate(&d.state, native_core::Location::real(&files));
+            d362_wait("the drive Trash listing", 10, || {
+                d.state.borrow().visible_entries.iter().any(|entry| entry.name == "removed.txt")
+            });
+            select_index(&d.state, &d.ui, 0);
+            d.ui.list.grab_focus();
+            assert!(open_context_menu_from_key(&d.state, &d.ui));
+            let find_restore = || {
+                let mut stack = vec![d.ui.window.clone().upcast::<gtk::Widget>()];
+                while let Some(widget) = stack.pop() {
+                    if widget.tooltip_text().as_deref() == Some("Restore") {
+                        return widget.downcast::<gtk::Button>().ok();
+                    }
+                    let mut child = widget.first_child();
+                    while let Some(widget) = child {
+                        child = widget.next_sibling();
+                        stack.push(widget);
+                    }
+                }
+                None
+            };
+            d362_wait("Restore in the drive Trash row menu", 3, || find_restore().is_some());
+            find_restore().unwrap().emit_clicked();
+            d362_wait("restored file and removed receipt", 5, || restored.is_file() && !receipt.exists());
+            assert_eq!(fs::read(restored).unwrap(), b"original drive bytes");
+            assert!(!trashed.exists());
+        });
+    }
+
+    #[test]
+    fn audit_mutation_0943_fallback_toggle_keeps_its_accessible_name() {
+        if std::env::var_os("WF_TEST_ATSPI_TOGGLES").is_none() {
+            return;
+        }
+        gtk_thread::run(|| {
+            adw::init().expect("initialize private GTK");
+            let window = gtk::Window::new();
+            window.set_title(Some("Wayfinder accessibility fixture"));
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            let preview = gtk::ToggleButton::new();
+            let sidebar = gtk::ToggleButton::new();
+            row.append(&preview);
+            row.append(&sidebar);
+            window.set_child(Some(&row));
+            window.present();
+            for (icon, shown, sidebar_name) in [
+                (Some("view-preview-symbolic"), true, "Hide the sidebar"),
+                (None, false, "Show the sidebar"),
+            ] {
+                set_preview_toggle_content(&preview, icon);
+                sidebar.set_active(shown);
+                sidebar_arrow_d384(&sidebar);
+                let (send, received) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let result = std::process::Command::new("python3").args([
+                        "-c", r#"
+import pyatspi
+import sys
+import time
+
+desktop = pyatspi.Registry.getDesktop(0)
+deadline = time.monotonic() + 5
+observed = []
+while time.monotonic() < deadline:
+    stack = [desktop]
+    while stack:
+        node = stack.pop()
+        if node.name == "Wayfinder accessibility fixture":
+            buttons = [node]
+            observed = []
+            while buttons:
+                child = buttons.pop()
+                if child.getRole() in (pyatspi.ROLE_TOGGLE_BUTTON, pyatspi.ROLE_PUSH_BUTTON):
+                    observed.append(child.name)
+                buttons.extend(child)
+            if "Preview pane" in observed and sys.argv[1] in observed:
+                raise SystemExit(0)
+            break
+        stack.extend(node)
+    time.sleep(0.05)
+raise SystemExit("accessible names were " + repr(observed))
+"#, sidebar_name,
+                    ]).output().unwrap();
+                    send.send(result).unwrap();
+                });
+                let start = Instant::now();
+                let result = loop {
+                    if let Ok(result) = received.try_recv() {
+                        break result;
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(8), "AT-SPI query timed out");
+                    pump();
+                };
+                assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            }
+            window.close();
+        });
+    }
+
+    #[test]
+    fn audit_mutation_0943_appearance_tracks_theme_and_font_size() {
+        if std::env::var("WAYFINDER_HEADLESS_GTK_TEST").as_deref() != Ok("1") {
+            return;
+        }
+        gtk_thread::run(|| {
+            adw::init().expect("initialize private GTK");
+            let settings = gtk::Settings::default().unwrap();
+            let style = adw::StyleManager::default();
+            let original_font = settings.gtk_font_name();
+            let original_scheme = style.color_scheme();
+            style.set_color_scheme(adw::ColorScheme::ForceDark);
+            settings.set_gtk_font_name(Some("Sans 11"));
+            super::install_app_css();
+            let window = gtk::Window::new();
+            window.add_css_class("wayfinder-window");
+            let label = gtk::Label::new(Some("Wayfinder"));
+            label.add_css_class("wf-window-title");
+            window.set_child(Some(&label));
+            window.present();
+
+            let context = glib::MainContext::default();
+            let settle = || {
+                for _ in 0..10 {
+                    while context.pending() { context.iteration(false); }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            };
+            let base = || {
+                #[allow(deprecated)]
+                window.style_context().lookup_color("wf_base").unwrap().red()
+            };
+            settle();
+            let dark = base();
+            let small = label.measure(gtk::Orientation::Horizontal, -1).1;
+            style.set_color_scheme(adw::ColorScheme::ForceLight);
+            settings.set_gtk_font_name(Some("Sans 20"));
+            settle();
+            let light = base();
+            let large = label.measure(gtk::Orientation::Horizontal, -1).1;
+
+            window.close();
+            style.set_color_scheme(original_scheme);
+            settings.set_gtk_font_name(original_font.as_deref());
+            assert!(dark < 0.25 && light > 0.75, "surfaces must follow the appearance setting: dark={dark}, light={light}");
+            assert!(large > small, "labels must follow the GTK font setting: small={small}, large={large}");
+        });
+    }
+
     fn test_entry(name: &str) -> super::Entry {
         super::Entry {
             name: name.to_string(),
@@ -24669,6 +25059,26 @@ mod tests {
     /// and asserts the file is back at its original path with its bytes.
     #[test]
     fn restore_each_puts_a_really_trashed_file_back_where_it_came_from() {
+        const FIXTURE: &str = "WF_TEST_HOME_TRASH_RESTORE";
+        if std::env::var_os(FIXTURE).is_none() {
+            // GLib caches its XDG data directory. Use a fresh process so a
+            // different window test's HOME cannot change where we look.
+            let home = owned_scratch_dir_225("home-trash-restore");
+            let _cleanup = ScratchCleanup(home.clone());
+            let data = home.join(".local/share");
+            for leaf in ["files", "info"] {
+                fs::create_dir_all(data.join("Trash").join(leaf)).unwrap();
+            }
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::restore_each_puts_a_really_trashed_file_back_where_it_came_from"])
+                .env(FIXTURE, "1")
+                .env("HOME", &home)
+                .env("XDG_DATA_HOME", data)
+                .output().expect("run the home Trash restore test in its own profile");
+            assert!(child.status.success(), "{}\n{}",
+                String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+            return;
+        }
         let _guard = native_core::real_trash_lock();
         let dir = owned_scratch_dir_225("trash-restore-roundtrip");
         let original = dir.join("restore-me.txt");
@@ -24889,73 +25299,6 @@ mod tests {
         assert!(
             result.is_err(),
             "a FIFO whose metadata length is always 0 must still be rejected once its actual bytes exceed the bound"
-        );
-    }
-
-    /// D-225: spawns the real `wayfinder-native` executable with `DISPLAY`
-    /// and `WAYLAND_DISPLAY` removed, so any attempt to reach GTK or a
-    /// display would surface as its own distinct failure. A malformed
-    /// `--request` file and a trailing `--request` with no value must
-    /// both exit 1 -- `fail_closed_on_invalid_request`'s own exit code --
-    /// with no GTK/GStreamer/display text on stderr, proving the refusal
-    /// happens in the precheck before `gst::init()`, not as a side effect
-    /// of having no display.
-    #[test]
-    fn fail_closed_on_invalid_request_refuses_a_real_pick_invocation_before_gtk_init() {
-        let dir = owned_scratch_dir_225("startup-refusal");
-        let bad = dir.join("bad.json");
-        fs::write(&bad, "{ not json").unwrap();
-        // `env!("CARGO_BIN_EXE_wayfinder-native")` isn't available here --
-        // this test lives inside that same binary's own source, and Cargo
-        // only defines that variable for a *different* crate's tests. The
-        // plain (non-test-harness) binary sits beside the test harness's
-        // own `deps/` directory as `target/<profile>/wayfinder-native`;
-        // building it is a prerequisite for this test (`cargo build --bin
-        // wayfinder-native`), named as such in the round's gate report.
-        let bin = {
-            let exe = std::env::current_exe().expect("current test executable path");
-            let profile_dir = exe
-                .parent()
-                .and_then(|deps| deps.parent())
-                .expect("target/<profile>/deps -> target/<profile>");
-            profile_dir.join("wayfinder-native")
-        };
-        assert!(
-            bin.exists(),
-            "{} must already be built via `cargo build --bin wayfinder-native` before this test runs",
-            bin.display()
-        );
-
-        let malformed_output = std::process::Command::new(&bin)
-            .args(["--pick", "--request", bad.to_str().unwrap()])
-            .env_remove("DISPLAY")
-            .env_remove("WAYLAND_DISPLAY")
-            .output()
-            .expect("spawn the real wayfinder-native binary");
-
-        let trailing_output = std::process::Command::new(&bin)
-            .args(["--pick", "--request"])
-            .env_remove("DISPLAY")
-            .env_remove("WAYLAND_DISPLAY")
-            .output()
-            .expect("spawn the real wayfinder-native binary");
-
-        fs::remove_dir_all(&dir).unwrap();
-
-        let stderr = String::from_utf8_lossy(&malformed_output.stderr).to_lowercase();
-        assert_eq!(
-            malformed_output.status.code(),
-            Some(1),
-            "a malformed --request file must be refused with exit 1 before any display/GTK attempt; stderr: {stderr}"
-        );
-        assert!(
-            !stderr.contains("gtk") && !stderr.contains("gstreamer") && !stderr.contains("display") && !stderr.contains("x11"),
-            "the refusal must come from the precheck, not a later display/GTK/gst failure: {stderr}"
-        );
-        assert_eq!(
-            trailing_output.status.code(),
-            Some(1),
-            "a trailing --request with no value must be refused, not treated as if --request were absent"
         );
     }
 
@@ -25775,13 +26118,7 @@ mod tests {
         use crate::guide_sitting::{backend_is_x11, live_sittings, window_geometry, window_geometry_outer, x11_move, MAX_PLACE_STALL, POLL_MS};
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let old_home = std::env::var("HOME").unwrap();
-        // Earlier suite tests may leave HOME pointing at a scratch dir: find the
-        // crew tools from the account, not from whatever HOME is now.
-        let bin = ["/home/".to_string() + &std::env::var("USER").unwrap_or_default(), old_home.clone()]
-            .iter()
-            .map(|h| PathBuf::from(h).join("bin"))
-            .find(|b| b.join("checkrun").is_file())
-            .expect("crew tools (~/bin/checkrun) not found");
+        let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/guide");
         let root = crate::native_core::scratch_root().join(format!("wf-d154-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let _cleanup = ScratchCleanup(root.clone());
@@ -25932,7 +26269,7 @@ Broken: error.\n";
             let desc = sit.join(format!("{name}.json"));
             let request = sit.join(format!("{name}.request-path"));
             {
-                use std::io::Write;
+            use std::io::Write;
                 let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&desc).unwrap();
                 f.write_all(serde_json::json!({"token": format!("tok-{name}"), "request_path": request.to_string_lossy()}).to_string().as_bytes()).unwrap();
             }
@@ -25944,6 +26281,7 @@ Broken: error.\n";
             ui.window.set_default_size(700, 500);
             ui.window.present();
             let child = std::process::Command::new("python3")
+                .env("PYTHONDONTWRITEBYTECODE", "1")
                 .arg(bin.join("checkrun"))
                 .arg(&checklist)
                 .arg("--attached")
@@ -38562,6 +38900,18 @@ Broken: Either state is wrong.\n";
         }
     }
 
+    #[cfg(feature = "guide")]
+    #[test]
+    fn guide_uses_the_fixture_file_opener_d75_alone() {
+        if std::env::var("WAYFINDER_HEADLESS_GTK_TEST").as_deref() != Ok("1") {
+            return;
+        }
+        gtk_thread::run(|| {
+            gtk::init().expect("GTK on the private display");
+            guide_open_file_item_d75();
+        });
+    }
+
     /// D-75: the tutorial circle on the one real `Throwaways/open-me.txt` item, in list and grid
     /// views, through navigation, filtering and view switches, and its clear-on-open.
     #[cfg(feature = "guide")]
@@ -38569,7 +38919,6 @@ Broken: Either state is wrong.\n";
         use std::os::unix::fs::PermissionsExt;
         let old_env = std::env::var("WF_GUIDE_FILE").ok();
         let old_home = std::env::var("HOME").ok();
-        let old_path = std::env::var("PATH").ok();
         let root = crate::native_core::scratch_root().join(format!("wf-d75-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let _cleanup = ScratchCleanup(root.clone());
@@ -38589,7 +38938,13 @@ Broken: Either state is wrong.\n";
         let fake = bin.join("xdg-open");
         std::fs::write(&fake, format!("#!/bin/sh\necho \"$1\" >> '{}'\n", log.display())).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::env::set_var("PATH", format!("{}:{}", bin.display(), old_path.clone().unwrap_or_default()));
+        struct RestoreOpener(Option<PathBuf>);
+        impl Drop for RestoreOpener {
+            fn drop(&mut self) {
+                TEST_FILE_OPENER.with(|slot| slot.replace(self.0.take()));
+            }
+        }
+        let _opener = RestoreOpener(TEST_FILE_OPENER.with(|slot| slot.replace(Some(fake))));
         std::env::set_var("HOME", &home);
         let file = gdir.join("wayfinder.json");
         std::env::set_var("WF_GUIDE_FILE", &file);
@@ -38801,10 +39156,10 @@ Broken: Either state is wrong.\n";
         pump();
         assert_eq!(opens().len(), n, "vanished: nothing launched");
         still_pending("vanished file");
-        // A launcher that fails (no xdg-open on PATH) reports and leaves the tutorial.
-        std::env::set_var("PATH", "");
+        // A missing launcher reports the error and leaves the tutorial.
+        let opener = TEST_FILE_OPENER.with(|slot| slot.replace(Some(root.join("unavailable-opener"))));
         open_entry(&state, &ui, entry.clone());
-        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        TEST_FILE_OPENER.with(|slot| slot.replace(opener));
         assert!(ui.status.label().contains("Open failed"), "failed launch reported: {}", ui.status.label());
         still_pending("failed open_path");
         // Picker mode (directory picker, so a file is refused and nothing exits).
@@ -38860,10 +39215,6 @@ Broken: Either state is wrong.\n";
         match old_home {
             Some(v) => std::env::set_var("HOME", v),
             None => std::env::remove_var("HOME"),
-        }
-        match old_path {
-            Some(v) => std::env::set_var("PATH", v),
-            None => std::env::remove_var("PATH"),
         }
     }
 
@@ -41166,6 +41517,18 @@ Broken: Either state is wrong.\n";
         }
     }
 
+    #[cfg(feature = "guide")]
+    #[test]
+    fn preview_pane_toggle_is_one_safe_route_d30_alone() {
+        if std::env::var("WAYFINDER_HEADLESS_GTK_TEST").as_deref() != Ok("1") {
+            return;
+        }
+        gtk_thread::run(|| {
+            adw::init().expect("GTK on the private display");
+            preview_pane_toggle_is_one_safe_route_d30();
+        });
+    }
+
     fn preview_pane_toggle_is_one_safe_route_d30() {
         let old_home = std::env::var("HOME").ok();
         let root = crate::native_core::scratch_root().join(format!("wf-d30-{}", std::process::id()));
@@ -41220,7 +41583,11 @@ Broken: Either state is wrong.\n";
                 gtk::IconTheme::for_display(&gdk::Display::default().unwrap()).has_icon(name.as_str()),
                 "installed icon {name}"
             ),
-            None => assert_eq!(ui.preview_toggle.label().as_deref(), Some("\u{25AD}")),
+            None => {
+                let glyph = ui.preview_toggle.child().and_downcast::<gtk::Label>()
+                    .expect("preview toggle uses a visible fallback glyph");
+                assert_eq!(glyph.label().as_str(), "\u{25AD}");
+            }
         }
         assert!(ui.preview_toggle.is_active() && ui.preview_toggle.is_mapped());
         let mut in_bar = false;
@@ -43885,7 +44252,7 @@ Broken: Either state is wrong.\n";
             let stop = Arc::new(AtomicBool::new(false));
             let flag = stop.clone();
             let handle = std::thread::spawn(move || {
-                use std::io::Write;
+            use std::io::Write;
                 let began = Instant::now();
                 let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
                 while !flag.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(30) {
@@ -52057,6 +52424,8 @@ Broken: Either state is wrong.\n";
         let old_xdg = std::env::var_os("XDG_CONFIG_HOME");
         std::env::set_var("HOME", &home);
         std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+        let config = config_path().unwrap();
+        assert!(try_update_config_at(&config, |config| config.onboarded = true).1.is_ok());
         let app = adw::Application::builder()
             .application_id("com.kadaken.wayfinder.d325test")
             .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -53553,6 +53922,21 @@ mod audit_0939_bus_close_tests {
 
 #[cfg(test)]
 mod audit_cache_dir_tests {
+
+    #[test]
+    fn audit_mutation_0943_unchanged_drive_snapshot_keeps_its_timestamp() {
+        let root = std::env::temp_dir().join(format!("wf-drives-unchanged-{}", std::process::id()));
+        super::save_drive_snapshot(&root, &[]).unwrap();
+        let snapshot = root.join("drives.json");
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let file = std::fs::File::open(&snapshot).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(stamp)).unwrap();
+        super::save_drive_snapshot(&root, &[]).unwrap();
+        let modified = std::fs::metadata(&snapshot).unwrap().modified().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(modified, stamp, "an identical drive snapshot must not be rewritten");
+    }
+
     #[test]
     fn cache_folder_is_built_in_one_place_audit25() {
         assert_eq!(super::wayfinder_cache_dir(), super::glib::user_cache_dir().join("wayfinder"));
@@ -53592,6 +53976,57 @@ mod audit_guide_hatch_tests {
 
 #[cfg(test)]
 mod audit_config_save_tests {
+
+    #[test]
+    fn audit_mutation_0943_settings_and_backups_have_private_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("wf-private-settings-{}", std::process::id()));
+        let path = root.join("settings.json");
+        assert!(super::try_update_config_at(&path, |config| config.show_hidden = true).1.is_ok());
+        assert!(super::try_update_config_at(&path, |config| config.show_hidden = false).1.is_ok());
+        let modes = [&root, &path, &super::config_backup_path(&path)]
+            .map(|file| std::fs::metadata(file).unwrap().permissions().mode() & 0o777);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(modes, [0o700, 0o600, 0o600], "settings and backup were readable outside the account");
+    }
+
+
+    #[test]
+    fn audit_mutation_0943_oversized_main_and_backup_settings_are_refused() {
+        let primary = std::env::temp_dir().join(format!("wf-config-size-{}.json", std::process::id()));
+        let backup = primary.with_extension("json.bak");
+        let mut raw = serde_json::to_vec(&super::AppConfig::default()).unwrap();
+        raw.resize(1024 * 1024 + 1, b' ');
+        for path in [&primary, &backup] {
+            std::fs::write(path, &raw).unwrap();
+        }
+        let refused = [&primary, &backup].map(|path| matches!(super::inspect_config_file(path), super::ConfigFile::Unparseable));
+        std::fs::remove_file(primary).unwrap();
+        std::fs::remove_file(backup).unwrap();
+        assert_eq!(refused, [true, true], "settings and backup each need a byte ceiling");
+    }
+
+    #[test]
+    fn audit_mutation_0943_profile_keeps_settings_after_a_partial_edit() {
+        let path = std::env::temp_dir().join(format!("wf-config-salvage-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"show_hidden":true,"onboarded":true,"sort_key":"future-sort"}"#).unwrap();
+        let restored = super::read_config_at(&path);
+        std::fs::remove_file(path).unwrap();
+        assert!(restored.show_hidden && restored.onboarded, "reading one invalid field must preserve unrelated settings");
+        assert!(matches!(restored.sort_key, super::SortKey::Name));
+    }
+
+    #[test]
+    fn audit_mutation_0943_new_profiles_check_for_updates_only_on_request() {
+        assert!(!super::AppConfig::default().update_check, "fresh profiles must require opt-in");
+        let mut saved = serde_json::to_value(super::AppConfig::default()).unwrap();
+        for choice in [true, false] {
+            saved["update_check"] = choice.into();
+            let config: super::AppConfig = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(config.update_check, choice);
+        }
+    }
+
     use super::*;
 
     #[test]

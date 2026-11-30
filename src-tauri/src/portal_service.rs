@@ -592,11 +592,9 @@ impl ChildWait {
     }
 }
 
-/// Sends `SIGKILL` to the exact process group the owned child was
-/// placed into at spawn time (negative pid), then to the child's own
-/// pid as a bounded best-effort fallback if the group signal is
-/// rejected (e.g. the group already has no members). Never targets an
-/// unrelated or reused pid.
+/// Sends `SIGKILL` to the child's process group and then to the child PID.
+/// The caller must still own the spawned, unreaped child and must have placed
+/// it in a new process group whose ID is the child PID before exec.
 fn kill_owned_process_group(pgid: libc::pid_t) {
     // SAFETY: kill(2) on a process group and pid this service started; no memory is touched.
     unsafe {
@@ -1463,6 +1461,25 @@ impl RequestObject {
     }
 }
 
+const MAX_PENDING_REQUESTS: usize = 16;
+static PENDING_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct RequestSlot;
+
+impl RequestSlot {
+    fn reserve() -> Option<Self> {
+        PENDING_REQUESTS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            (count < MAX_PENDING_REQUESTS).then_some(count + 1)
+        }).ok().map(|_| Self)
+    }
+}
+
+impl Drop for RequestSlot {
+    fn drop(&mut self) {
+        PENDING_REQUESTS.fetch_sub(1, Ordering::Release);
+    }
+}
+
 const REQUEST_PATH_PREFIX: &str = "/org/freedesktop/portal/desktop/request/";
 
 /// Runs one request: exports its `Request` object at `handle`, runs `work`
@@ -1472,6 +1489,8 @@ const REQUEST_PATH_PREFIX: &str = "/org/freedesktop/portal/desktop/request/";
 /// requests on one path would let one app close the other's dialog.
 async fn run_request<F>(
     server: &zbus::ObjectServer,
+    connection: &zbus::Connection,
+    header: zbus::message::Header<'_>,
     handle: ObjectPath<'_>,
     work: F,
 ) -> (u32, HashMap<String, OwnedValue>)
@@ -1484,16 +1503,44 @@ where
     if !handle.as_str().starts_with(REQUEST_PATH_PREFIX) {
         return refuse();
     }
+    let Some(_slot) = RequestSlot::reserve() else {
+        return refuse();
+    };
+    let Some(sender) = header.sender() else {
+        return refuse();
+    };
+    let Ok(proxy) = zbus::fdo::DBusProxy::new(connection).await else {
+        return refuse();
+    };
+    let Ok(mut owner_lost) = proxy.receive_name_owner_changed_with_args(&[(0, sender.as_str()), (2, "")]).await else {
+        return refuse();
+    };
+    let Ok(name) = zbus::names::BusName::try_from(sender.as_str()) else {
+        return refuse();
+    };
+    if !proxy.name_has_owner(name).await.unwrap_or(false) {
+        return (RESPONSE_CANCELLED, HashMap::new());
+    }
     let cancel = Arc::new(AtomicBool::new(false));
+    let watch_cancel = cancel.clone();
+    let watch = connection.executor().spawn(async move {
+        use zbus::export::futures_core::Stream as _;
+        let _ = std::future::poll_fn(|cx| std::pin::Pin::new(&mut owner_lost).poll_next(cx)).await;
+        watch_cancel.store(true, Ordering::SeqCst);
+    }, "Wayfinder picker owner watch");
     match server.at(handle.clone(), RequestObject { cancel: cancel.clone() }).await {
         Ok(true) => {}
         _ => return refuse(),
     }
     let answer = blocking::unblock(move || work(cancel)).await;
+    drop(watch);
     let _ = server.remove::<RequestObject, _>(handle).await;
     answer
 }
 
+// The portal wire signature is fixed. The last arguments are injected by
+// zbus and let the backend follow the lifetime of the caller.
+#[allow(clippy::too_many_arguments)]
 #[zbus::interface(name = "org.freedesktop.impl.portal.FileChooser")]
 impl PortalService {
     #[zbus(name = "OpenFile")]
@@ -1505,9 +1552,11 @@ impl PortalService {
         title: String,
         options: HashMap<String, OwnedValue>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
         let chooser = self.chooser.clone();
-        run_request(server, handle, move |cancel| {
+        run_request(server, connection, header, handle, move |cancel| {
             decide(
                 &options,
                 |request| chooser.pick_cancellable(&app_id, &parent_window, &title, request, &cancel),
@@ -1530,9 +1579,11 @@ impl PortalService {
         title: String,
         options: HashMap<String, OwnedValue>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
         let chooser = self.chooser.clone();
-        run_request(server, handle, move |cancel| {
+        run_request(server, connection, header, handle, move |cancel| {
             decide_with_shape(
                 &options,
                 |request| chooser.pick_cancellable(&app_id, &parent_window, &title, request, &cancel),
@@ -1556,9 +1607,11 @@ impl PortalService {
         title: String,
         options: HashMap<String, OwnedValue>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
         let chooser = self.chooser.clone();
-        run_request(server, handle, move |cancel| {
+        run_request(server, connection, header, handle, move |cancel| {
             decide_save_files(
                 &options,
                 |request| chooser.pick_cancellable(&app_id, &parent_window, &title, request, &cancel),
@@ -3775,6 +3828,71 @@ mod tests {
     }
 
     // --- Real D-Bus calls on a private session bus. ---
+
+    #[test]
+    fn audit_mutation_0943_disconnected_caller_cancels_its_picker() {
+        #[derive(Default)]
+        struct WaitingPicker {
+            entered: AtomicBool,
+            cancelled: AtomicBool,
+        }
+
+        impl Chooser for WaitingPicker {
+            fn pick_single(&self, _: &str, _: &str, _: &str) -> ChooserOutcome {
+                ChooserOutcome::Failed
+            }
+
+            fn pick_cancellable(&self, _: &str, _: &str, _: &str, _: &WireRequest, cancel: &AtomicBool) -> PickOutcome {
+                self.entered.store(true, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    if cancel.load(Ordering::Acquire) {
+                        self.cancelled.store(true, Ordering::Release);
+                        return ChooserOutcome::Cancelled.into();
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                ChooserOutcome::Failed.into()
+            }
+        }
+
+        let _guard = env_lock();
+        let bus = PrivateBus::start();
+        let picker = Arc::new(WaitingPicker::default());
+        let server = bus.connect_server(picker.clone());
+        let client = bus.connect_client();
+        let call = client.clone();
+        let caller = std::thread::spawn(move || call_open_file(&call, HashMap::new()));
+        let wait_for = |flag: &AtomicBool| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !flag.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            flag.load(Ordering::Acquire)
+        };
+        assert!(wait_for(&picker.entered), "private chooser never started");
+        client.clone().close().unwrap();
+        let cancelled = wait_for(&picker.cancelled);
+        let _ = caller.join().unwrap();
+        finish_private_bus(bus, server, client);
+        assert!(cancelled, "caller disappearance did not cancel the waiting picker");
+    }
+
+    #[test]
+    fn audit_mutation_0943_pending_limit_refuses_before_starting_a_chooser() {
+        let _guard = env_lock();
+        let bus = PrivateBus::start();
+        let fixture = bus.create_fixture_file("picked.txt");
+        let chooser = ScriptedChooser::new(vec![ChooserOutcome::Picked(vec![fixture])]);
+        let server = bus.connect_server(chooser.clone());
+        let client = bus.connect_client();
+        let held = (0..MAX_PENDING_REQUESTS).map(|_| RequestSlot::reserve().unwrap()).collect::<Vec<_>>();
+        let (response, _) = call_open_file(&client, HashMap::new()).unwrap();
+        let called = chooser.call_count();
+        drop(held);
+        finish_private_bus(bus, server, client);
+        assert_eq!((response, called), (RESPONSE_OTHER, 0), "the pending limit must refuse without starting a picker");
+    }
 
     #[test]
     fn dbus_openfile_success_returns_one_normalized_uri() {

@@ -51,7 +51,7 @@ reset_clone(){
   git tag -f "v$VER" "$BASE" >/dev/null 2>&1
 }
 
-run_audit(){ bash "$CLONE/scripts/audit-mechanical.sh" --repo "$CLONE" 2>&1; }
+run_audit(){ WAYFINDER_BUILD_RECEIPT="$WORK/RELEASE-PROVENANCE" bash "$CLONE/scripts/audit-mechanical.sh" --repo "$CLONE" 2>&1; }
 
 # A case: label, the check ID that must go FAIL, and the breakage.
 case_expect_fail(){
@@ -80,6 +80,7 @@ case_expect_fail(){
 }
 
 BASE="$(git rev-parse HEAD)"
+printf 'build_commit=%s\nclean_tree_files=0\n' "$BASE" > "$WORK/RELEASE-PROVENANCE"
 base_out=""   # set by the baseline block; case_expect_fail grades each id against it
 
 # ---------------------------------------------------------------- the baseline
@@ -105,8 +106,20 @@ case_expect_fail S8.0 "no version in Cargo.toml" \
 case_expect_fail S8.1 "SECURITY.md no longer carries the version" \
   bash -c 'sed -i "s/[0-9]\+\.[0-9]\+\.[0-9]\+/0.0.0-wrong/g" SECURITY.md'
 
-case_expect_fail S8.3 "tag points at a different commit than HEAD" \
-  bash -c 'git tag -f "v'"$VER"'" HEAD~1 >/dev/null 2>&1'
+case_expect_fail S8.3 "tag points at deliberately different source" \
+  bash -c 'printf "\n// audit fixture\n" >> src-tauri/src/native.rs; git add src-tauri/src/native.rs; git commit -qm fixture; git tag -f "v'"$VER"'" HEAD >/dev/null'
+reset_clone
+printf '\nAudit fixture.\n' >> README.md
+git add README.md
+git commit -qm "Docs after artifact build"
+docs_out="$(run_audit)"
+if grep -qE '^PASS +S8\.3 ' <<<"$docs_out"; then
+  printf 'FIRED  S8.3      docs-only checkout still verifies the artifact tag\n'
+  OK=$((OK+1))
+else
+  printf 'MISS   S8.3      docs-only checkout failed the artifact tag check\n'
+  BAD=$((BAD+1))
+fi
 
 case_expect_fail S8.5 "an uncommitted change in the tree" \
   bash -c 'echo "# selftest" >> README.md'

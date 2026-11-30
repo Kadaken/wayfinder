@@ -46,6 +46,7 @@ kde_apps=
 build=1
 dry=0
 uninstall=0
+update_only=0
 with_codecs=0
 check_only=0
 
@@ -63,6 +64,7 @@ while [ $# -gt 0 ]; do
     --destdir)    shift; [ $# -gt 0 ] || die "--destdir needs a directory"; destdir="$1" ;;
     --destdir=*)  destdir="${1#*=}" ;;
     --no-portal)  with_portal=0 ;;
+    --update)     update_only=1 ;;
     --kde-apps)   kde_apps=1 ;;
     --no-kde-apps) kde_apps=0 ;;
     --with-codecs) with_codecs=1 ;;
@@ -84,6 +86,7 @@ fi
 # portal. Kept in its own file so it can be run on its own as well.
 # shellcheck source=packaging/dependencies.sh
 . "$here/dependencies.sh"
+WF_PIXBUF_PROBE="$root/src-tauri/target/release/wayfinder-native"
 if [ "$with_portal" = 0 ] && [ "$uninstall" = 0 ]; then
   WF_DEPS=" $WF_DEPS "
   WF_DEPS="${WF_DEPS/ portal / }"
@@ -110,6 +113,7 @@ portals="$d$datadir/xdg-desktop-portal/portals"
 portal_bin="$bindir/wayfinder-portal"
 portal_service="$dbus/org.freedesktop.impl.portal.desktop.wayfinder.service"
 portal_removed=0
+portal_receipt="$d$datadir/wayfinder/install-portal"
 icons="$d$datadir/icons/hicolor"
 
 conf_home="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -346,6 +350,7 @@ if [ "$uninstall" = 1 ]; then
   done < <(file_manager_files)
 
   remove_portal
+  run rm -f -- "$portal_receipt"
   [ -n "$destdir" ] || give_back_folder_app
   refresh_caches
   if [ "$portal_removed" = 1 ]; then restart_portal; fi
@@ -355,6 +360,7 @@ if [ "$uninstall" = 1 ]; then
   if [ -e "$portals_conf.bak" ] || [ -L "$portals_conf.bak" ]; then
     say "  Portal settings backup: $portals_conf.bak"
   fi
+  say "  Shared desktop state, including mimeapps.list, refreshed caches and empty directories"
   say "  Any codec packages installed with --with-codecs"
   exit 0
 fi
@@ -382,6 +388,7 @@ fi
 # Announced before anything is copied, so nobody finds out weeks later that
 # previews were silently doing nothing (7 Nov 2026, Owner: "it should be
 # announced upon install").
+WF_PIXBUF_PROBE="$bin_src/wayfinder-native"
 wf_dep_report || true
 if [ -n "${WF_DEPS_MISSING:-}" ] && [ "$with_codecs" = 1 ] && [ "$dry" != 1 ] && [ -z "$destdir" ]; then
   wf_dep_advise 1 || say "Could not install everything. Wayfinder is still installed below."
@@ -442,7 +449,7 @@ if [ "$with_portal" = 1 ]; then
     install -m 0644 "$here/wayfinder.portal" "$portals/wayfinder.portal"
   fi
 
-  if [ -z "$destdir" ]; then
+  if [ -z "$destdir" ] && [ "$update_only" = 0 ]; then
     # Tell xdg-desktop-portal that Wayfinder is the file dialog. Anything
     # already in the file is kept, and the old file is saved as .bak.
     key='org.freedesktop.impl.portal.FileChooser'
@@ -488,12 +495,12 @@ if [ "$with_portal" = 1 ]; then
 # every program's file dialog to a backend that no longer exists.
 # 0.9.40 audit (D-473): so does the Qt setting --kde-apps wrote; left alone,
 # KDE apps keep the portal theme after the dialog is gone.
-elif [ -e "$d$portal_bin" ] || [ -L "$d$portal_bin" ] \
+elif [ "$update_only" = 0 ] && { [ -e "$d$portal_bin" ] || [ -L "$d$portal_bin" ] \
      || [ -e "$portal_service" ] || [ -L "$portal_service" ] \
      || { [ -z "$destdir" ] && [ -f "$portals_conf" ] \
           && grep -q '^org\.freedesktop\.impl\.portal\.FileChooser[[:space:]]*=[[:space:]]*wayfinder[[:space:]]*$' "$portals_conf"; } \
      || { [ -z "$destdir" ] && [ -f "$qt_env_conf" ] && [ ! -L "$qt_env_conf" ] \
-          && head -n1 "$qt_env_conf" 2>/dev/null | grep -qF -- "$qt_env_marker"; }; then
+          && head -n1 "$qt_env_conf" 2>/dev/null | grep -qF -- "$qt_env_marker"; }; }; then
   remove_portal
   if [ "$dry" = 1 ]; then
     say "  Would remove the earlier Wayfinder file dialog."
@@ -505,16 +512,25 @@ else
 fi
 
 # KDE/Qt apps: only ever on request, either way.
-if [ -z "$destdir" ] && [ "$with_portal" = 1 ]; then
+if [ -z "$destdir" ] && [ "$with_portal" = 1 ] && [ "$update_only" = 0 ]; then
   case "$kde_apps" in
     1) write_qt_env ;;
     0) remove_qt_env ;;
   esac
 fi
 
+if [ "$dry" = 0 ] && { [ "$update_only" = 0 ] || [ ! -f "$portal_receipt" ]; }; then
+  install -d "$(dirname "$portal_receipt")"
+  receipt_value=disabled
+  [ "$with_portal" = 1 ] && receipt_value=enabled
+  receipt_temp="$(mktemp "$(dirname "$portal_receipt")/install-portal.XXXXXX")"
+  printf '%s\n' "$receipt_value" >"$receipt_temp"
+  chmod 0644 "$receipt_temp"
+  mv -f -- "$receipt_temp" "$portal_receipt"
+fi
 refresh_caches
 
-if [ -z "$destdir" ]; then
+if [ -z "$destdir" ] && [ "$update_only" = 0 ]; then
   take_folder_app
   if [ "$with_portal" = 1 ] || [ "$portal_removed" = 1 ]; then
     restart_portal

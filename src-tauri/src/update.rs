@@ -149,6 +149,37 @@ pub fn validate(manifest: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
+const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+const MAX_SIGNATURE_BYTES: usize = 4 * 1024;
+
+fn manifest_limit(url: &str) -> usize {
+    if url.ends_with(".sig") { MAX_SIGNATURE_BYTES } else { MAX_MANIFEST_BYTES }
+}
+
+fn run_bounded_manifest_curl(command: &mut Command) -> std::io::Result<Output> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
+    let limit = command.get_args().last()
+        .and_then(OsStr::to_str)
+        .map_or(MAX_MANIFEST_BYTES, manifest_limit);
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut stdout = Vec::new();
+    let read = child.stdout.take().expect("piped stdout")
+        .take((limit + 1) as u64)
+        .read_to_end(&mut stdout);
+    let overflow = stdout.len() > limit;
+    if read.is_err() || overflow {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    read?;
+    if overflow {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "response exceeded its byte limit"));
+    }
+    Ok(Output { status, stdout, stderr: Vec::new() })
+}
+
 fn manifest_curl_args() -> &'static [&'static str] {
     &[
         "--disable",
@@ -181,7 +212,7 @@ pub enum ManifestError {
 
 /// Fetches and verifies the manifest before parsing it. Runs off the main thread.
 pub fn fetch_manifest() -> Result<Manifest, ManifestError> {
-    let result = fetch_signed_manifest(Command::output);
+    let result = fetch_signed_manifest(run_bounded_manifest_curl);
     if let Err(ManifestError::CheckFailed(message) | ManifestError::SignatureFailed(message)) =
         &result
     {
@@ -195,13 +226,20 @@ fn fetch_manifest_file(
     name: &str,
     run: impl FnOnce(&mut Command) -> std::io::Result<Output>,
 ) -> Result<Vec<u8>, String> {
-    let output = run(Command::new("curl").args(manifest_curl_args()).arg(url))
+    let limit = manifest_limit(url);
+    let output = run(crate::system_tools::command("curl").args(manifest_curl_args()).arg(url))
         .map_err(|e| format!("could not run curl: {e}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "fetching the {name} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = if stderr.trim().is_empty() {
+            output.status.to_string()
+        } else {
+            stderr.trim().to_owned()
+        };
+        return Err(format!("fetching the {name} failed: {detail}"));
+    }
+    if output.stdout.len() > limit {
+        return Err(format!("the {name} exceeded its byte limit"));
     }
     Ok(output.stdout)
 }
@@ -349,7 +387,7 @@ fn download_archive(
             return Err("the update download timed out".to_string());
         }
         let max_time = format!("{:.3}", remaining.as_secs_f64());
-        let output = run(Command::new("curl").args(download_curl_args(archive, &url, &max_time)))
+        let output = run(crate::system_tools::command("curl").args(download_curl_args(archive, &url, &max_time)))
             .map_err(|e| format!("could not run curl: {e}"))?;
         if !output.status.success() {
             return Err("the download did not finish".to_string());
@@ -383,25 +421,47 @@ pub fn download_and_verify(manifest: &Manifest) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let archive = dir.join("wayfinder-update.tar.gz");
 
-    download_archive(&archive, &manifest.url, Command::output)?;
-
-    let got = std::fs::metadata(&archive)
-        .map_err(|e| format!("{}: {e}", archive.display()))?
-        .len();
-    if got != manifest.size {
-        return Err(format!(
-            "the download is {got} bytes, not the {} the manifest says",
-            manifest.size
-        ));
-    }
-    let digest = sha256_of(&archive)?;
-    if !digest.eq_ignore_ascii_case(&manifest.sha256) {
-        return Err("the download does not match its checksum and was not used".to_string());
+    let verified = (|| {
+        // A separate child writes the file, under a kernel limit. The
+        // limit also applies when the server does not send Content-Length.
+        download_archive(&archive, &manifest.url, |command| {
+            use std::os::unix::process::CommandExt as _;
+            let size = manifest.size;
+            // SAFETY: setrlimit is async-signal-safe and only changes the child.
+            unsafe {
+                command.pre_exec(move || {
+                    let limit = libc::rlimit { rlim_cur: size, rlim_max: size };
+                    if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0 {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::last_os_error())
+                    }
+                });
+            }
+            command.output()
+        })?;
+        let got = std::fs::metadata(&archive)
+            .map_err(|e| format!("{}: {e}", archive.display()))?
+            .len();
+        if got != manifest.size {
+            return Err(format!(
+                "the download is {got} bytes, not the {} the manifest says", manifest.size
+            ));
+        }
+        let digest = sha256_of(&archive)?;
+        if !digest.eq_ignore_ascii_case(&manifest.sha256) {
+            return Err("the download does not match its checksum and was not used".to_string());
+        }
+        Ok(())
+    })();
+    if let Err(error) = verified {
+        let _ = std::fs::remove_file(&archive);
+        return Err(error);
     }
 
     let unpacked = dir.join("unpacked");
     std::fs::create_dir_all(&unpacked).map_err(|e| format!("{}: {e}", unpacked.display()))?;
-    let status = Command::new("tar")
+    let status = crate::system_tools::command("tar")
         .arg("-xzf")
         .arg(&archive)
         .arg("-C")
@@ -428,11 +488,26 @@ pub fn download_and_verify(manifest: &Manifest) -> Result<PathBuf, String> {
 /// write the binary while that binary is still running, and a fixed sleep
 /// would turn that into a race that fails sometimes instead of a wait that
 /// works always. The PID is passed in and polled with `kill -0`.
+fn installed_portal_enabled(prefix: &Path) -> bool {
+    match std::fs::read_to_string(prefix.join("share/wayfinder/install-portal")).as_deref() {
+        Ok("enabled\n") => true,
+        Ok("disabled\n") => false,
+        _ => prefix.join("bin/wayfinder-portal").is_file()
+            && prefix.join("share/xdg-desktop-portal/portals/wayfinder.portal").is_file(),
+    }
+}
+
 fn helper_script(pid: u32, root: &Path, relaunch: &Path) -> String {
+    let staging = root.parent().and_then(Path::parent).unwrap_or(root);
+    let log = staging.join("install.log");
+    let result = staging.join("install.status");
+    let prefix = relaunch.parent().and_then(Path::parent).unwrap_or(Path::new("/usr/local"));
+    let no_portal = if installed_portal_enabled(prefix) { "" } else { " --no-portal" };
     format!(
-        r#"#!/usr/bin/env bash
+        r#"#!/bin/bash
 # Written by Wayfinder to finish an update. Safe to delete.
 set -uo pipefail
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 for _ in $(seq 1 600); do
   kill -0 {pid} 2>/dev/null || break
   sleep 0.5
@@ -442,13 +517,28 @@ done
 if kill -0 {pid} 2>/dev/null; then
   exit 1
 fi
-cd {root}
-./packaging/install.sh >"$HOME/.cache/wayfinder/update/install.log" 2>&1 || exit 1
-setsid {relaunch} >/dev/null 2>&1 &
+umask 077
+status=0
+if cd {root}; then
+  ./packaging/install.sh --update --prefix {prefix}{no_portal} >{log} 2>&1 || status=$?
+else
+  printf 'The unpacked update disappeared.\n' >{log}
+  status=1
+fi
+printf '%s\n' "$status" >{result}
+if [ "$status" = 0 ]; then
+  setsid {relaunch} >/dev/null 2>&1 &
+else
+  WAYFINDER_UPDATE_FAILURE={log} setsid {relaunch} >/dev/null 2>&1 &
+fi
+exit "$status"
 "#,
         pid = pid,
         root = shell_quote(&root.display().to_string()),
         relaunch = shell_quote(&relaunch.display().to_string()),
+        prefix = shell_quote(&prefix.display().to_string()),
+        log = shell_quote(&log.display().to_string()),
+        result = shell_quote(&result.display().to_string()),
     )
 }
 
@@ -474,7 +564,7 @@ pub fn install_after_exit(root: &Path) -> Result<(), String> {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| format!("{}: {e}", script.display()))?;
     }
-    Command::new("setsid")
+    crate::system_tools::command("setsid")
         .arg(&script)
         .spawn()
         .map_err(|e| format!("could not start the installer: {e}"))?;
@@ -511,6 +601,80 @@ mod tests {
             let url = command.get_args().last().unwrap();
             Ok(fixture_curl_output(url, bytes, signature))
         })
+    }
+
+    fn run_update_fixture(tag: &str, code: u8, old_log_parent: bool) -> (std::path::PathBuf, Output) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let sandbox = std::env::temp_dir().join(format!("wf-helper-{}-{tag}", std::process::id()));
+        let root = sandbox.join("custom cache/update/unpacked/wayfinder");
+        let fake_home = sandbox.join("home");
+        let relaunch = sandbox.join("prefix/bin/wayfinder");
+        let install = root.join("packaging/install.sh");
+        std::fs::create_dir_all(install.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(relaunch.parent().unwrap()).unwrap();
+        if old_log_parent {
+            std::fs::create_dir_all(fake_home.join(".cache/wayfinder/update")).unwrap();
+        } else {
+            std::fs::create_dir_all(&fake_home).unwrap();
+        }
+        std::fs::write(&install, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >\"$WF_FIXTURE/args\"\nexit {code}\n")).unwrap();
+        std::fs::write(&relaunch, "#!/bin/sh\nprintf '%s' \"$WAYFINDER_UPDATE_FAILURE\" >\"$WF_FIXTURE/relaunch\"\n").unwrap();
+        for script in [&install, &relaunch] {
+            std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let helper = helper_script(2_000_000_000, &root, &relaunch);
+        let output = Command::new("bash").args(["-c", &helper])
+            .env("HOME", fake_home).env("WF_FIXTURE", &sandbox).output().unwrap();
+        (sandbox, output)
+    }
+
+    #[test]
+    fn audit_mutation_0943_update_preserves_a_legacy_portal_opt_out() {
+        let (sandbox, output) = run_update_fixture("opt-out", 0, true);
+        let args = std::fs::read_to_string(sandbox.join("args")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(sandbox);
+        assert!(output.status.success());
+        assert!(args.lines().any(|arg| arg == "--no-portal"), "the update installer did not get --no-portal");
+        assert!(args.lines().any(|arg| arg == "--update"));
+    }
+
+    #[test]
+    fn audit_mutation_0943_update_failure_uses_custom_cache_and_relaunches() {
+        let (sandbox, output) = run_update_fixture("failure", 7, false);
+        let staging = sandbox.join("custom cache/update");
+        let relaunch = sandbox.join("relaunch");
+        let mut message = String::new();
+        for _ in 0..100 {
+            if let Ok(value) = std::fs::read_to_string(&relaunch) {
+                if !value.is_empty() {
+                    message = value;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status = std::fs::read_to_string(staging.join("install.status")).unwrap_or_default();
+        let expected = staging.join("install.log");
+        std::fs::remove_dir_all(sandbox).unwrap();
+        assert_eq!(output.status.code(), Some(7), "the installer never ran under the custom cache");
+        assert_eq!(status.trim(), "7");
+        assert_eq!(message, expected.to_string_lossy());
+    }
+
+    #[test]
+    fn audit_mutation_0943_manifest_and_signature_have_separate_byte_limits() {
+        for (url, max) in [(MANIFEST_URL.to_owned(), 64 * 1024), (format!("{MANIFEST_URL}.sig"), 4 * 1024)] {
+            let payload = vec![b'x'; max + 1];
+            let result = fetch_manifest_file(&url, "fixture", |_| {
+                use std::os::unix::process::ExitStatusExt as _;
+                Ok(Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: payload,
+                    stderr: Vec::new(),
+                })
+            });
+            assert!(result.is_err(), "the updater accepted an oversized response from {url}");
+        }
     }
 
     #[test]

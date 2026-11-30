@@ -1,0 +1,110 @@
+--- a/functions/downloads.js
++++ b/functions/downloads.js
+@@ -16,6 +16,11 @@
+ // KV operation limit. Nothing here changes minute to minute, so five minutes of
+ // cache turns a burst of requests into one set of KV operations.
+ const CACHE_TTL = 300;
++const MIN_PUBLIC_COUNT = 5;
++
++const publicBuckets = (counts) => Object.fromEntries(
++  Object.entries(counts).filter(([, count]) => count >= MIN_PUBLIC_COUNT)
++);
+
+ export async function onRequestGet({ env }) {
+   const kv = env.KADAKEN_STATS;
+@@ -68,16 +73,14 @@
+     // measured. Only counts downloads recorded after 12 September 2026.
+     human: await read("human"),
+     humanPeople: await read("humanpeople"),
+-    products,
+-    productHuman,
+-    agents,
+-    networks,
+-    newPeopleByDay: newPeople,
+-    last: await kv.get("last"),
+-    files,
+-    days,
+-    countries,
+-    recent: JSON.parse((await kv.get("recent")) || "[]"),
++    products: publicBuckets(products),
++    productHuman: publicBuckets(productHuman),
++    agents: publicBuckets(agents),
++    networks: publicBuckets(networks),
++    newPeopleByDay: publicBuckets(newPeople),
++    files: publicBuckets(files),
++    days: publicBuckets(days),
++    countries: publicBuckets(countries),
+   });
+ }
+
+--- a/functions/stats.js
++++ b/functions/stats.js
+@@ -19,24 +19,28 @@
+   }
+
+   const read = async (k) => parseInt((await kv.get(k)) || "0", 10);
+-  const [appimage, deb, tarball, total, people, last] = await Promise.all([
++  const [appimage, deb, tarball, total, people] = await Promise.all([
+     read("file:appimage"), read("file:deb"), read("file:tarball"),
+-    read("total"), read("people"), kv.get("last"),
++    read("total"), read("people"),
+   ]);
+   const codeop = (await read("file:codeop-windows"))
+     + (await read("file:codeop-linux"))
+     + (await read("file:codeop-appimage"));
+-  const feed = JSON.parse((await kv.get("recent")) || "[]");
++  const minPublicCount = 5;
+
+   const days = (await kv.list({ prefix: "day:" })).keys.map((k) => k.name).sort().reverse();
+   const recent = [];
+   for (const name of days.slice(0, 14)) {
+-    recent.push([name.slice(4), await read(name)]);
++    const count = await read(name);
++    if (count >= minPublicCount) recent.push([name.slice(4), count]);
+   }
+
+   const countries = (await kv.list({ prefix: "country:" })).keys.map((k) => k.name);
+   const places = [];
+-  for (const name of countries) places.push([name.slice(8), await read(name)]);
++  for (const name of countries) {
++    const count = await read(name);
++    if (count >= minPublicCount) places.push([name.slice(8), count]);
++  }
+   places.sort((a, b) => b[1] - a[1]);
+
+   const rows = (pairs) =>
+@@ -49,30 +53,11 @@
+         <div class="head"><h2>Downloads</h2><span class="chip live">${total} total</span></div>
+         <table class="tally">
+           <tr><td><b>Different people</b></td><td><b>${people}</b></td></tr>
+-          <tr><td>Crews &middot; AppImage</td><td>${appimage}</td></tr>
+-          <tr><td>Crews &middot; .deb</td><td>${deb}</td></tr>
+-          <tr><td>Crews &middot; .tar.gz</td><td>${tarball}</td></tr>
+-          <tr><td>CodeOp</td><td>${codeop}</td></tr>
++          <tr><td>Crews &middot; AppImage</td><td>${appimage >= minPublicCount ? appimage : "—"}</td></tr>
++          <tr><td>Crews &middot; .deb</td><td>${deb >= minPublicCount ? deb : "—"}</td></tr>
++          <tr><td>Crews &middot; .tar.gz</td><td>${tarball >= minPublicCount ? tarball : "—"}</td></tr>
++          <tr><td>CodeOp</td><td>${codeop >= minPublicCount ? codeop : "—"}</td></tr>
+         </table>
+-        <p class="alt">Last one: ${last ? esc(last.replace("T", " ").slice(0, 16)) + " UTC" : "none yet"}</p>
+-      </section>
+-
+-      <section class="thing">
+-        <h2>The last few</h2>
+-        <table class="tally">${
+-          feed.length
+-            ? feed.slice(0, 15).map((e) =>
+-                `<tr><td>${esc(String(e.at || "").replace("T", " ").slice(0, 16))}` +
+-                ` &middot; ${esc(e.file || "?")} &middot; ${esc(e.country || "??")}</td>` +
+-                `<td>${e.first ? "<b>new person</b>" : "seen before"}</td></tr>`
+-              ).join("")
+-            : '<tr><td colspan="2">Nothing yet.</td></tr>'
+-        }</table>
+-        <p class="alt">
+-          "New person" means an address this site has never served before. The
+-          address itself is never stored &mdash; only a one-way fingerprint of
+-          it, which is enough to say "seen before" and not enough to say who.
+-        </p>
+       </section>
+
+       <section class="thing">

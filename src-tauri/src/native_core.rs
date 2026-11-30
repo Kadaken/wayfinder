@@ -595,22 +595,22 @@ impl std::fmt::Display for ZipNameError {
 /// so none can grow without limit. Appends `text`; when the file is past `cap`
 /// bytes first, it keeps only the newest half of the cap, cut at a line start.
 pub fn append_capped_log(path: &Path, text: &str, cap: u64) -> std::io::Result<()> {
-    use std::io::Write;
+    use std::io::{Read, Seek, SeekFrom, Write};
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        crate::private_fs::directory(parent)?;
     }
-    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > cap {
-        let bytes = std::fs::read(path)?;
-        let keep_from = bytes.len().saturating_sub((cap / 2) as usize);
-        let tail = &bytes[keep_from..];
-        let start = if keep_from == 0 {
-            0
-        } else {
-            tail.iter().position(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0)
-        };
-        std::fs::write(path, &tail[start..])?;
+    let mut file = crate::private_fs::file(path)?;
+    file.lock()?;
+    let len = file.seek(SeekFrom::End(0))?;
+    if len > cap {
+        file.seek(SeekFrom::Start(len.saturating_sub(cap / 2)))?;
+        let mut tail = Vec::new();
+        (&mut file).take(cap / 2).read_to_end(&mut tail)?;
+        let start = tail.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+        file.set_len(0)?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&tail[start..])?;
     }
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(text.as_bytes())
 }
 
@@ -2482,7 +2482,7 @@ pub fn list_drives() -> Vec<Drive> {
 pub fn list_drives_with(probe: &dyn Fn(&str) -> Option<Space>) -> Vec<Drive> {
     let mut out = Vec::new();
 
-    if let Ok(output) = Command::new("lsblk")
+    if let Ok(output) = crate::system_tools::command("lsblk")
         .args([
             "-J",
             "-b",
@@ -2565,7 +2565,7 @@ pub fn mount_drive(device: &str) -> Result<Mounted, String> {
     mount_drive_with(
         device,
         &|device| {
-            let output = Command::new("udisksctl")
+            let output = crate::system_tools::command("udisksctl")
                 .args(["mount", "-b", device])
                 .output()
                 .map_err(|err| err.to_string())?;
@@ -2576,7 +2576,7 @@ pub fn mount_drive(device: &str) -> Result<Mounted, String> {
             })
         },
         &|device| {
-            let output = Command::new("lsblk")
+            let output = crate::system_tools::command("lsblk")
                 .args(["-J", "-o", "PATH,MOUNTPOINTS", device])
                 .output()
                 .map_err(|err| err.to_string())?;
@@ -2740,7 +2740,7 @@ fn eject_with_listing(
 
 pub fn eject_drive(device: &str) -> Result<(), String> {
     let disk = whole_disk_of(device);
-    let listing = Command::new("lsblk")
+    let listing = crate::system_tools::command("lsblk")
         .args(["-nro", "PATH,MOUNTPOINT", &disk])
         .output()
         .map(|o| {
@@ -2851,7 +2851,7 @@ pub fn open_path(path: &str) -> Result<(), String> {
     }
     // D-382: a message backup opens as its readable text, not as raw JSON.
     let converted = if is_sms_backup_path(path) && !d382_old() { sms_backup_text_file(path).ok() } else { None };
-    let mut command = Command::new("xdg-open");
+    let mut command = crate::file_open_command();
     command.arg(converted.as_deref().unwrap_or(Path::new(path)));
     spawn_reaped(command)
         .map(|_| ())
@@ -2861,7 +2861,7 @@ pub fn open_path(path: &str) -> Result<(), String> {
 pub fn open_with_apps(path: &str) -> Vec<AppEntry> {
     let mime = match lying_extension_mime(path) {
         Some(real) => real.to_string(),
-        None => Command::new("xdg-mime")
+        None => crate::system_tools::command("xdg-mime")
             .args(["query", "filetype", path])
             .output()
             .ok()
@@ -3549,13 +3549,16 @@ fn trash_dir() -> Result<PathBuf, String> {
     if let Some(dir) = fixture_trash::dir() {
         return Ok(dir);
     }
-    let home = std::env::var("HOME").map_err(|_| "no HOME".to_string())?;
-    Ok(Path::new(&home).join(".local/share/Trash"))
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return Ok(data_home.join("Trash"));
+    }
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).ok_or("no HOME")?;
+    Ok(PathBuf::from(home).join(".local/share/Trash"))
 }
 
 pub fn in_trash_files(path: &Path) -> bool {
     let Ok(path) = path.canonicalize() else { return false };
-    let home_files = trash_dir().ok().map(|home| home.join("files"));
+    let home_files = trash_dir().ok().and_then(|home| home.join("files").canonicalize().ok());
     let mount = mount_root_of(&path);
     // SAFETY: getuid has no arguments or memory requirements.
     let uid = unsafe { libc::getuid() };
@@ -3579,21 +3582,20 @@ fn in_trash_files_at(path: &Path, home_files: Option<&Path>, mount: Option<&Path
 /// were in `GoogleDrive/.Trash-1000` the whole time). This resolves the Trash
 /// that will actually receive `path`.
 fn trash_dir_for(path: &str) -> Result<PathBuf, String> {
-    use std::os::unix::fs::MetadataExt;
     let home_trash = trash_dir()?;
     #[cfg(test)]
     if fixture_trash::dir().is_some() {
         return Ok(home_trash);
     }
-    let home = std::env::var("HOME").map_err(|_| "no HOME".to_string())?;
     let Some(mount) = mount_root_of(Path::new(path)) else {
         return Ok(home_trash);
     };
-    let home_mount = mount_root_of(Path::new(&home));
+    let home_mount = mount_root_of(&home_trash);
     if home_mount.as_deref() == Some(mount.as_path()) {
         return Ok(home_trash);
     }
-    let uid = fs::metadata(&home).map(|m| m.uid()).unwrap_or(0);
+    // SAFETY: getuid takes no arguments and cannot fail.
+    let uid = unsafe { libc::getuid() };
     let top = mount.join(format!(".Trash-{uid}"));
     if top.is_dir() {
         return Ok(top);
@@ -4764,7 +4766,7 @@ fn copy_item(
     use std::io::Read;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
-    let mut child = Command::new(ctl.copy_program)
+    let mut child = crate::system_tools::command(ctl.copy_program)
         .args(["-a", "-T", "--", src])
         .arg(stage)
         .env("LC_ALL", "C")
@@ -5238,7 +5240,7 @@ pub fn compress_zip(paths: &[String], dest_dir: &str) -> Result<String, String> 
         }
     }
 
-    let output = Command::new("zip")
+    let output = crate::system_tools::command("zip")
         .current_dir(dest_dir)
         .args(&args)
         .output()
@@ -5935,7 +5937,7 @@ fn archive_command(cmd: &str, args: &[&str], stage: &Path) -> Result<Command, St
     if unsafe { libc::syscall(libc::SYS_landlock_add_rule, ruleset.as_raw_fd(), RULE_PATH_BENEATH, &rule, 0u32) } < 0 {
         return Err(sandbox_error());
     }
-    let mut command = Command::new(cmd);
+    let mut command = crate::system_tools::command(cmd);
     command.args(args).current_dir(stage).env("TMPDIR", stage).env_remove("TAR_OPTIONS");
     // SAFETY: the child calls only kernel interfaces before exec, using an owned
     // ruleset descriptor kept live by this closure.
@@ -7194,7 +7196,7 @@ fn app_dirs() -> Vec<String> {
 }
 
 fn whole_disk_of(device: &str) -> String {
-    if let Ok(output) = Command::new("lsblk")
+    if let Ok(output) = crate::system_tools::command("lsblk")
         .args(["-no", "PKNAME", device])
         .output()
     {
@@ -7218,7 +7220,7 @@ fn run_cmd_capture(cmd: &str, args: &[&str]) -> Result<(), String> {
     let mut command = if let Some(stage) = archive_output(cmd, args) {
         archive_command(cmd, args, stage)?
     } else {
-        let mut command = Command::new(cmd);
+        let mut command = crate::system_tools::command(cmd);
         command.args(args);
         command
     };
@@ -9441,6 +9443,49 @@ mod tests {
             "batch trash of 25 files took {elapsed:?} — too slow, is it spawning processes again?"
         );
         eprintln!("trashed 25 files in {elapsed:?}");
+    }
+
+    #[test]
+    fn trash_home_layout_fixture() {
+        if std::env::var_os("WF_TEST_TRASH_HOME_LAYOUT").is_none() {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let trash = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join("Trash");
+        for dir in ["files", "info"] {
+            fs::create_dir_all(trash.join(dir)).unwrap();
+        }
+        let source = home.join("undo-me");
+        fs::write(&source, b"exact receipt").unwrap();
+        let batch = trash_paths_exact(&[source.to_str().unwrap().to_owned()]);
+        assert!(batch.stopped.is_none(), "an exact Trash receipt must be recorded: {:?}", batch.stopped);
+        assert_eq!(batch.done.len(), 1);
+        assert!(in_trash_files(&trash.join("files/undo-me")));
+        restore_from_trash_exact(&[batch.done[0].receipt.clone()]).unwrap();
+        assert_eq!(fs::read(source).unwrap(), b"exact receipt");
+    }
+
+    #[test]
+    fn audit_mutation_0943_exact_trash_undo_uses_absolute_xdg_data_home() {
+        for custom in [false, true] {
+            let root = std::env::temp_dir().join(format!("wf-trash-xdg-{}-{custom}", std::process::id()));
+            fs::create_dir_all(&root).unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child.args(["trash_home_layout_fixture", "--nocapture"])
+                .env("HOME", &root)
+                .env_remove("XDG_DATA_HOME")
+                .env("WF_TEST_TRASH_HOME_LAYOUT", "1");
+            if custom {
+                child.env("XDG_DATA_HOME", root.join("custom location"));
+            }
+            let result = child.output().unwrap();
+            fs::remove_dir_all(root).unwrap();
+            assert!(result.status.success(), "custom XDG data home={custom}: {}", String::from_utf8_lossy(&result.stderr));
+        }
     }
 
     #[test]

@@ -81,7 +81,7 @@ export GDK_BACKEND=x11 GTK_A11Y=none G_DEBUG=fatal-criticals WAYFINDER_HEADLESS_
 unset WAYLAND_DISPLAY
 t="${WF_HEADLESS_TIMEOUT:-1800}"
 mode="${1:-full}"
-cargo_t=(cargo test --quiet --features guide --manifest-path "$here/src-tauri/Cargo.toml")
+cargo_t=(cargo test --quiet --release --features guide --manifest-path "$here/src-tauri/Cargo.toml" --bin wayfinder-native)
 case "$mode" in
   full) cmd=("${cargo_t[@]}" gtk_headless_suite);;
   d154) export WAYFINDER_D154_ONLY=1

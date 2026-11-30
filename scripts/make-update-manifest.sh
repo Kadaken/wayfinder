@@ -61,6 +61,20 @@ case "$inside" in
   *) echo "the tarball unpacks to '$inside', which is not version $version" >&2; exit 1 ;;
 esac
 
+# Keep the release date stable when the same bytes are prepared on another day.
+if receipt="$(tar -xOzf "$tarball" "$inside/RELEASE-PROVENANCE" 2>/dev/null)"; then
+  build_commit="$(sed -n 's/^build_commit=//p' <<<"$receipt")"
+else
+  # Older archives predate the build receipt. Their published tag is the
+  # recorded release commit.
+  build_commit="$(git -C "$root" rev-parse --verify "refs/tags/v$version^{commit}")"
+fi
+if [[ ! "$build_commit" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "release receipt needs a full build commit" >&2
+  exit 1
+fi
+release_date="$(TZ=UTC git -C "$root" show -s --format=%cd --date=format-local:%Y-%m-%d "$build_commit^{commit}")"
+
 size="$(stat -c %s "$tarball")"
 sha="$(sha256sum "$tarball" | cut -d' ' -f1)"
 
@@ -71,7 +85,7 @@ manifest="$out/wayfinder-update.json"
 command cat > "$manifest" <<JSON
 {
   "version": "$version",
-  "date": "$(date -u +%Y-%m-%d)",
+  "date": "$release_date",
   "url": "https://kadaken.com/get/wayfinder",
   "sha256": "$sha",
   "size": $size,

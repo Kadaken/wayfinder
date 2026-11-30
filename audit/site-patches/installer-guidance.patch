@@ -1,0 +1,28 @@
+--- a/index.html
++++ b/index.html
+@@ -331,7 +331,6 @@
+             <li>Rebuilt from scratch to be properly native, and still catching up with the older version it replaced.</li>
+             <li>Dragging files has only been tested in code, never with a real mouse.</li>
+             <li>Batch rename, Open with and Properties still open as separate windows and can land in the wrong place.</li>
+-            <li>Using it as the file picker in other apps is on hold until Linux gives it a way in.</li>
+           </ul>
+         </div>
+         <div class="limits">
+@@ -343,7 +342,7 @@
+             <li>Empty Trash asks once, then erases everything in the Trash for good. If you set the Trash to clear items older than a set time (it starts at Never), they are erased for good when that time passes.</li>
+             <li>Choosing Overwrite when a file or folder with the same name is already there replaces it. A replaced file is gone, and anything that was only in a replaced folder is gone.</li>
+             <li>Have a backup of anything you cannot replace before you point it at it.</li>
+-            <li>It installs for your user only, under ~/.local. It becomes the app that opens folders and the Open and Save box other programs use; <code>--no-portal</code> leaves the Open and Save box out, and uninstall puts your earlier choices back. It asks for your password only if you choose to install the extra codecs.</li>
++            <li>It installs for your user only, under ~/.local. The installer sets Wayfinder as the folder opener and registers its file chooser for apps that use the desktop portal. Use <code>--no-portal</code> to keep your current chooser. Some KDE and Qt apps use their own dialog. Uninstall restores your earlier choices. It asks for your password only if you choose to install the extra codecs.</li>
+           </ul>
+         </div>
+
+@@ -356,7 +355,7 @@
+           <a class="button quiet" href="https://github.com/Kadaken/wayfinder/discussions" rel="noopener" target="_blank">Help build it</a>
+         </div>
+         <p class="alt">
+-          I built it on Fedora 44. It needs GTK 4.22 and libadwaita 1.9.
++          I built it on Fedora 44. It needs GTK 4.22, libadwaita 1.9, glibc 2.39 or later and the GStreamer 1.0 and gstapp runtime libraries. Extra codec plugins enable more preview formats.
+           Unpack it and run <code>./packaging/install.sh</code>, no root needed.
+         </p>
+ </section>

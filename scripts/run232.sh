@@ -8,8 +8,11 @@
 #   run232.sh <mode>          any headless-gtk-test.sh mode (d226, d154, ...)
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-scratch="$HOME/Projects/Scratch"
-mkdir -p "$scratch"
+# Put the private HOME under the caller's build root when nested Cargo
+# targets must stay there. The HOME still gets a unique private directory.
+scratch="${WF_RUN232_SCRATCH_ROOT:-$HOME/Projects/Scratch}"
+case "$scratch" in /*) ;; *) echo "run232: scratch root must be absolute" >&2; exit 97;; esac
+mkdir -p "$scratch" || exit 97
 home="$(mktemp -d "$scratch/wf-home232-XXXXXX")" || exit 97
 case "$home" in "$scratch"/wf-home232-??????) ;; *) echo "bad private home" >&2; exit 97;; esac
 echo "PRIVATE_HOME=$home" >&2
